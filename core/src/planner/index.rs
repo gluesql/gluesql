@@ -13,7 +13,7 @@ use {
             FilterPlan, IndexPredicatePlan, LimitInputPlan, LimitPlan, OffsetInputPlan, OffsetPlan,
             OrderByExprPlan, ProjectInputPlan, ProjectPlan, QueryPlan, SchemaMap, SchemaMapPlan,
             SchemaPlan, SelectOrderByPlan, SourcePlan, StatementPlan, StatementPlanKind,
-            TableAccessPlan, plan_scalar_expr,
+            TableAccessPlan, WindowInputPlan, plan_scalar_expr,
         },
         result::Result,
     },
@@ -190,6 +190,11 @@ impl<'a> IndexPlanner<'a> {
                 having.input.input = input;
                 (ProjectInputPlan::Having(having), order_by)
             }
+            ProjectInputPlan::Window(mut window) => {
+                let (input, order_by) = self.window_input(outer_context, window.input, order_by);
+                window.input = input;
+                (ProjectInputPlan::Window(window), order_by)
+            }
         };
         project.input = input;
 
@@ -252,6 +257,49 @@ impl<'a> IndexPlanner<'a> {
                         FilterInputPlan::InnerJoin(join) => AggregationInputPlan::InnerJoin(join),
                         FilterInputPlan::LeftOuterJoin(join) => {
                             AggregationInputPlan::LeftOuterJoin(join)
+                        }
+                    },
+                };
+
+                (input, order_by)
+            }
+        }
+    }
+
+    fn window_input(
+        &self,
+        outer_context: Option<&Rc<Context<'a>>>,
+        input: WindowInputPlan,
+        order_by: Vec<OrderByExprPlan>,
+    ) -> (WindowInputPlan, Vec<OrderByExprPlan>) {
+        match input {
+            WindowInputPlan::Source(mut source) => {
+                let (_, order_by) = self.source(outer_context, &mut source, None, order_by);
+
+                (WindowInputPlan::Source(source), order_by)
+            }
+            WindowInputPlan::InnerJoin(mut join) => {
+                let (_, order_by) =
+                    self.source(outer_context, join.base_source_mut(), None, order_by);
+
+                (WindowInputPlan::InnerJoin(join), order_by)
+            }
+            WindowInputPlan::LeftOuterJoin(mut join) => {
+                let (_, order_by) =
+                    self.source(outer_context, join.base_source_mut(), None, order_by);
+
+                (WindowInputPlan::LeftOuterJoin(join), order_by)
+            }
+            WindowInputPlan::Filter(FilterPlan { mut input, expr }) => {
+                let (expr, order_by) =
+                    self.source(outer_context, input.base_source_mut(), Some(expr), order_by);
+                let input = match expr {
+                    Some(expr) => WindowInputPlan::Filter(FilterPlan { input, expr }),
+                    None => match input {
+                        FilterInputPlan::Source(relation) => WindowInputPlan::Source(relation),
+                        FilterInputPlan::InnerJoin(join) => WindowInputPlan::InnerJoin(join),
+                        FilterInputPlan::LeftOuterJoin(join) => {
+                            WindowInputPlan::LeftOuterJoin(join)
                         }
                     },
                 };
@@ -625,11 +673,12 @@ mod tests {
             mock::{MockStorage, run},
             parse_sql::parse,
             plan::StatementPlan,
-            planner::{PlannerError, plan_schema_map},
+            planner::{PlannerError, plan_schema_map, plan_window},
             query_builder::{
                 Build, TableAccessNode, col, exists, nested, non_clustered, null, num, primary_key,
                 table, text, values,
             },
+            result::Result,
             translate::translate,
         },
     };
@@ -674,6 +723,68 @@ CREATE TABLE Other (other_id INTEGER);
         let actual = plan(input);
         let expected = Err(PlannerError::UnplannedSchemaMap.into());
         assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn window_input() {
+        let storage = storage_with_indexes();
+        let window = "ROW_NUMBER() OVER ()";
+        let test = |sql: &str, builder: &dyn Fn() -> Result<StatementPlan>| {
+            let parsed = parse(sql).expect(sql).into_iter().next().unwrap();
+            let statement = StatementPlan::from(translate(&parsed).unwrap());
+            let statement = plan_schema_map(&storage, statement).unwrap();
+            let actual = plan(plan_window(statement).unwrap()).unwrap();
+            let expected = plan_window(builder().unwrap()).unwrap();
+
+            assert_eq!(actual.kind, expected.kind, "{sql}");
+        };
+
+        let sql = "SELECT ROW_NUMBER() OVER () FROM Test WHERE id = 1";
+        test(sql, &|| {
+            table("Test")
+                .index_by(non_clustered("idx_id".to_owned()).eq(num(1)))
+                .select()
+                .project(window)
+                .build()
+        });
+
+        let sql = "SELECT ROW_NUMBER() OVER () FROM Test WHERE id = 1 AND True";
+        test(sql, &|| {
+            table("Test")
+                .index_by(non_clustered("idx_id".to_owned()).eq(num(1)))
+                .select()
+                .filter("True")
+                .project(window)
+                .build()
+        });
+
+        let sql = "
+            SELECT ROW_NUMBER() OVER ()
+            FROM Test
+            JOIN Other ON Other.other_id = Test.id
+        ";
+        test(sql, &|| {
+            table("Test")
+                .select()
+                .join("Other")
+                .on("Other.other_id = Test.id")
+                .project(window)
+                .build()
+        });
+
+        let sql = "
+            SELECT ROW_NUMBER() OVER ()
+            FROM Test
+            LEFT JOIN Other ON Other.other_id = Test.id
+        ";
+        test(sql, &|| {
+            table("Test")
+                .select()
+                .left_join("Other")
+                .on("Other.other_id = Test.id")
+                .project(window)
+                .build()
+        });
     }
 
     #[test]

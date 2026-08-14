@@ -8,7 +8,7 @@ use {
             LimitInputPlan, LimitPlan, NestedLoopJoinInputPlan, NestedLoopJoinPlan,
             OffsetInputPlan, OffsetPlan, ProjectInputPlan, ProjectPlan, ProjectionPlan, QueryPlan,
             SchemaMap, SelectItemPlan, SelectOrderByPlan, SourcePlan, StatementPlanKind,
-            ValuesOrderByPlan, ValuesPlan,
+            ValuesOrderByPlan, ValuesPlan, WindowInputPlan,
         },
         result::Result,
     },
@@ -171,6 +171,7 @@ fn validate_project(schema_map: &SchemaMap, project: &ProjectPlan) -> ValidateRe
             }
             validate_expr(schema_map, &having.expr)?;
         }
+        ProjectInputPlan::Window(window) => validate_window_input(schema_map, &window.input)?,
     }
 
     if let ProjectionPlan::SelectItems(projection) = &project.projection {
@@ -205,6 +206,15 @@ fn validate_aggregation_input(
         AggregationInputPlan::InnerJoin(join) => validate_inner_join(schema_map, join),
         AggregationInputPlan::LeftOuterJoin(join) => validate_left_outer_join(schema_map, join),
         AggregationInputPlan::Filter(filter) => validate_filter(schema_map, filter),
+    }
+}
+
+fn validate_window_input(schema_map: &SchemaMap, input: &WindowInputPlan) -> ValidateResult {
+    match input {
+        WindowInputPlan::Source(relation) => validate_source(schema_map, relation),
+        WindowInputPlan::InnerJoin(join) => validate_inner_join(schema_map, join),
+        WindowInputPlan::LeftOuterJoin(join) => validate_left_outer_join(schema_map, join),
+        WindowInputPlan::Filter(filter) => validate_filter(schema_map, filter),
     }
 }
 
@@ -335,7 +345,7 @@ mod tests {
             mock::{MockStorage, run},
             parse_sql::parse,
             plan::{SchemaMapPlan, StatementPlan},
-            planner::{PlannerError, plan_schema_map},
+            planner::{PlannerError, plan_schema_map, plan_window},
             query_builder::{Build, table},
             translate::translate,
         },
@@ -385,6 +395,34 @@ mod tests {
             &storage,
             "SELECT * FROM Item JOIN Player WHERE Item.id = Player.id",
         );
+    }
+
+    #[test]
+    fn validates_window_input() {
+        let storage = setup_storage();
+        let plan_window_first = |sql: &str| {
+            let parsed = parse(sql).expect(sql).into_iter().next().unwrap();
+            let statement = StatementPlan::from(translate(&parsed).unwrap());
+            let statement = plan_schema_map(&storage, statement).unwrap();
+
+            plan_schemaless(plan_window(statement).unwrap())
+        };
+
+        for sql in [
+            "SELECT *, ROW_NUMBER() OVER () FROM Player JOIN Item ON Player.id = Item.id",
+            "SELECT *, ROW_NUMBER() OVER () FROM Player LEFT JOIN Item ON Player.id = Item.id",
+            "SELECT *, ROW_NUMBER() OVER () FROM Player JOIN Item WHERE Player.id = Item.id",
+        ] {
+            let expected = PlannerError::SchemalessMixedJoinWildcardProjection;
+            assert_eq!(plan_window_first(sql), Err(expected.into()), "{sql}");
+        }
+
+        for sql in [
+            "SELECT *, ROW_NUMBER() OVER () FROM Item",
+            "SELECT *, ROW_NUMBER() OVER () FROM Item WHERE id = 1",
+        ] {
+            assert!(plan_window_first(sql).is_ok(), "{sql}");
+        }
     }
 
     #[test]

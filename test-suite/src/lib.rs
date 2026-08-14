@@ -171,6 +171,19 @@ macro_rules! generate_store_tests {
         sql_case!(aggregate::variance);
         sql_case!(aggregate::error);
         sql_case!(aggregate::expr);
+
+        // window function tests
+        sql_case!(window::row_number);
+        sql_case!(window::rank_dense);
+        sql_case!(window::agg_partition);
+        sql_case!(window::agg_running);
+        sql_case!(window::lag_lead);
+        sql_case!(window::partitions);
+        sql_case!(window::mixed);
+        sql_case!(window::expr);
+        sql_case!(window::error);
+        sql_case!(window::subquery);
+
         sql_case!(project);
 
         // expression tests
@@ -422,6 +435,7 @@ macro_rules! generate_index_tests {
         sql_case!(index::order_by);
         sql_case!(index::order_by::multi);
         sql_case!(index::showindexes);
+        sql_case!(index::window);
         sql_case!(dictionary_index);
     };
 }

@@ -1,12 +1,16 @@
 use {
-    super::{VisitorMut, expr::walk_aggregate_mut},
+    super::{
+        VisitorMut,
+        expr::{walk_aggregate_mut, walk_window_mut},
+    },
     crate::plan::{
         AggregationInputPlan, AggregationPlan, DistinctInputPlan, DistinctPlan, FilterInputPlan,
         FilterPlan, HashJoinInputPlan, HashJoinPlan, HavingPlan, InnerJoinInputPlan, InnerJoinPlan,
         JoinConditionInputPlan, JoinConditionPlan, LeftOuterJoinInputPlan, LeftOuterJoinPlan,
         LimitInputPlan, LimitPlan, NestedLoopJoinInputPlan, NestedLoopJoinPlan, OffsetInputPlan,
         OffsetPlan, OrderByExprPlan, ProjectInputPlan, ProjectPlan, ProjectionPlan, QueryPlan,
-        SelectItemPlan, SelectOrderByPlan, ValuesOrderByPlan, ValuesPlan,
+        SelectItemPlan, SelectOrderByPlan, ValuesOrderByPlan, ValuesPlan, WindowInputPlan,
+        WindowPlan,
     },
 };
 
@@ -96,6 +100,7 @@ impl<V: VisitorMut + ?Sized> QueryWalkerMut<'_, V> {
             ProjectInputPlan::Filter(filter) => self.filter(filter),
             ProjectInputPlan::Aggregation(plan) => self.aggregation(plan),
             ProjectInputPlan::Having(plan) => self.having(plan),
+            ProjectInputPlan::Window(plan) => self.window(plan),
         }?;
         if let ProjectionPlan::SelectItems(items) = &mut plan.projection {
             for item in items {
@@ -119,6 +124,19 @@ impl<V: VisitorMut + ?Sized> QueryWalkerMut<'_, V> {
         }
         for aggregate in &mut plan.aggregate_slots {
             walk_aggregate_mut(self.visitor, aggregate)?;
+        }
+        Ok(())
+    }
+
+    fn window(&mut self, plan: &mut WindowPlan) -> Result<(), V::Error> {
+        match &mut plan.input {
+            WindowInputPlan::Source(source) => self.visitor.visit_source(source),
+            WindowInputPlan::InnerJoin(join) => self.inner_join(join),
+            WindowInputPlan::LeftOuterJoin(join) => self.left_outer_join(join),
+            WindowInputPlan::Filter(filter) => self.filter(filter),
+        }?;
+        for window in &mut plan.window_slots {
+            walk_window_mut(self.visitor, window)?;
         }
         Ok(())
     }
@@ -199,7 +217,7 @@ mod tests {
                 SourcePlan, StatementPlanKind, TableAccessPlan, TableSourcePlan,
             },
             planner::{
-                aggregate,
+                aggregate, plan_window,
                 visit_mut::{VisitorMut, walk_expr_mut, walk_source_mut},
             },
             translate::{NO_PARAMS, translate, translate_expr},
@@ -209,8 +227,9 @@ mod tests {
 
     fn query(sql: &str) -> QueryPlan {
         let parsed = parse(sql).expect(sql).into_iter().next().expect(sql);
-        // Populate aggregate slots so their expressions are visited too.
-        let statement = aggregate::plan(translate(&parsed).expect(sql).into());
+        // Populate window and aggregate slots so their expressions are visited too.
+        let statement = plan_window(translate(&parsed).expect(sql).into()).expect(sql);
+        let statement = aggregate::plan(statement);
         let StatementPlanKind::Query(query) = statement.kind else {
             panic!("expected query: {sql}");
         };
@@ -594,6 +613,22 @@ mod tests {
 
         let actual = "SELECT 1 FROM Item GROUP BY stop HAVING later";
         test_error(actual, "input");
+    }
+
+    #[test]
+    fn window() {
+        let actual = "SELECT SUM(x) OVER (PARTITION BY p) AS r FROM Item WHERE f";
+        let expected = "SELECT SUM(__x__) OVER (PARTITION BY __p__) AS r FROM Item WHERE __f__";
+        test(actual, expected, "filter, window slots and projection");
+    }
+
+    #[test]
+    fn window_errors() {
+        let actual = "SELECT 1 FROM Item WHERE stop";
+        test_error(actual, "filter");
+
+        let actual = "SELECT ROW_NUMBER() OVER (PARTITION BY stop) AS r FROM Item";
+        test_error(actual, "window slot");
     }
 
     #[test]

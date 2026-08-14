@@ -53,6 +53,7 @@ mod validate_create_index;
 mod validate_insert;
 mod visit;
 mod visit_mut;
+mod window;
 
 pub use {
     self::validate::validate,
@@ -69,4 +70,5 @@ pub use {
     validate_create_index::validate as validate_create_index,
     validate_insert::validate as validate_insert,
     visit_mut::{VisitorMut, walk_query_mut, walk_source_mut},
+    window::plan as plan_window,
 };

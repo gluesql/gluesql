@@ -53,7 +53,8 @@ fn rows<'a, T: GStore>(
     series: &'a SeriesSourcePlan,
 ) -> Result<SourceRows<'a>> {
     let columns = Rc::clone(&source.names);
-    let value: Value = evaluate(storage, stmt_context, context, None, &series.size)?.try_into()?;
+    let value: Value =
+        evaluate(storage, stmt_context, context, None, None, &series.size)?.try_into()?;
     let size: i64 = value.try_into()?;
     if size < 0 {
         return Err(QueryError::InvalidSeriesSize(size).into());

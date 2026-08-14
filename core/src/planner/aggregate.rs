@@ -1,5 +1,5 @@
 use {
-    super::visit_mut::visit_mut_expr,
+    super::visit_mut::{visit_mut_expr, visit_mut_window},
     crate::plan::{
         AggregateFunctionPlan, AggregationInputPlan, AggregationPlan, DistinctInputPlan,
         DistinctPlan, ExprPlan, FilterInputPlan, FilterPlan, HashJoinInputPlan, HashJoinPlan,
@@ -8,7 +8,7 @@ use {
         NestedLoopJoinInputPlan, NestedLoopJoinPlan, OffsetInputPlan, OffsetPlan, OrderByExprPlan,
         ProjectInputPlan, ProjectPlan, ProjectionPlan, QueryPlan, SelectItemPlan,
         SelectOrderByPlan, SourcePlan, StatementPlan, StatementPlanKind, ValuesOrderByPlan,
-        ValuesPlan,
+        ValuesPlan, WindowInputPlan,
     },
     std::collections::HashMap,
 };
@@ -123,6 +123,23 @@ fn plan_project_input(input: &mut ProjectInputPlan) {
             }
             plan_expr(&mut having.expr);
         }
+        ProjectInputPlan::Window(window) => {
+            plan_window_input(&mut window.input);
+            // The slots own copies of the window expressions, so their subqueries
+            // are not reached through the projection.
+            for window_slot in &mut window.window_slots {
+                visit_mut_window(window_slot, &mut plan_subquery);
+            }
+        }
+    }
+}
+
+fn plan_window_input(input: &mut WindowInputPlan) {
+    match input {
+        WindowInputPlan::Source(relation) => plan_source(relation),
+        WindowInputPlan::InnerJoin(join) => plan_inner_join(join),
+        WindowInputPlan::LeftOuterJoin(join) => plan_left_outer_join(join),
+        WindowInputPlan::Filter(filter) => plan_filter(filter),
     }
 }
 
@@ -222,12 +239,16 @@ fn plan_source(source: &mut SourcePlan) {
 }
 
 pub(super) fn plan_expr(expr: &mut ExprPlan) {
-    visit_mut_expr(expr, &mut |expr| match expr {
+    visit_mut_expr(expr, &mut plan_subquery);
+}
+
+fn plan_subquery(expr: &mut ExprPlan) {
+    match expr {
         ExprPlan::Subquery(subquery)
         | ExprPlan::Exists { subquery, .. }
         | ExprPlan::InSubquery { subquery, .. } => plan_query(subquery),
         _ => {}
-    });
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -318,6 +339,15 @@ fn bind_project(
         }
         ProjectInputPlan::Having(having) => {
             having.input.aggregate_slots = aggregates;
+        }
+        // `planner::window` rejects a plain aggregate anywhere in the
+        // projection when a window function is present, so a `WindowPlan`
+        // never has aggregate slots of its own to bind here.
+        ProjectInputPlan::Window(_) => {
+            debug_assert!(
+                aggregates.is_empty(),
+                "bare aggregates combined with window functions should already be rejected"
+            );
         }
     }
 }

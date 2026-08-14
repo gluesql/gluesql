@@ -11,7 +11,7 @@ use {
             JoinConditionInputPlan, JoinConditionPlan, LeftOuterJoinInputPlan, LeftOuterJoinPlan,
             LimitInputPlan, LimitPlan, NestedLoopJoinInputPlan, NestedLoopJoinPlan,
             OffsetInputPlan, OffsetPlan, ProjectInputPlan, ProjectPlan, QueryPlan, SchemaMap,
-            SchemaMapPlan, SchemaPlan, StatementPlan, StatementPlanKind,
+            SchemaMapPlan, SchemaPlan, StatementPlan, StatementPlanKind, WindowInputPlan,
         },
         result::Result,
     },
@@ -148,6 +148,10 @@ impl<'a> HashJoinPlanner<'a> {
                     self.aggregation_input(outer_context.map(Rc::clone), having.input.input);
                 ProjectInputPlan::Having(having)
             }
+            ProjectInputPlan::Window(mut window) => {
+                window.input = self.window_input(outer_context.map(Rc::clone), window.input);
+                ProjectInputPlan::Window(window)
+            }
         };
 
         project
@@ -188,6 +192,27 @@ impl<'a> HashJoinPlanner<'a> {
             }
             AggregationInputPlan::Filter(filter) => {
                 AggregationInputPlan::Filter(self.filter(outer_context, filter))
+            }
+        }
+    }
+
+    fn window_input(
+        &self,
+        outer_context: Option<Rc<Context<'a>>>,
+        input: WindowInputPlan,
+    ) -> WindowInputPlan {
+        match input {
+            WindowInputPlan::Source(relation) => WindowInputPlan::Source(relation),
+            WindowInputPlan::InnerJoin(join) => {
+                let (_, join) = self.inner_join(outer_context.as_ref(), *join);
+                WindowInputPlan::InnerJoin(Box::new(join))
+            }
+            WindowInputPlan::LeftOuterJoin(join) => {
+                let (_, join) = self.left_outer_join(outer_context.as_ref(), *join);
+                WindowInputPlan::LeftOuterJoin(Box::new(join))
+            }
+            WindowInputPlan::Filter(filter) => {
+                WindowInputPlan::Filter(self.filter(outer_context, filter))
             }
         }
     }
@@ -711,8 +736,9 @@ mod tests {
             mock::{MockStorage, run},
             parse_sql::parse,
             plan::StatementPlan,
-            planner::{PlannerError, plan_schema_map},
+            planner::{PlannerError, plan_schema_map, plan_window},
             query_builder::{Build, QueryNode, col, exists, native_query, num, subquery, table},
+            result::Result,
             translate::translate,
         },
     };
@@ -746,6 +772,72 @@ mod tests {
         let actual = plan(input);
         let expected = Err(PlannerError::UnplannedSchemaMap.into());
         assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn window_input() {
+        let storage = run("
+            CREATE TABLE Player (id INTEGER, name TEXT);
+            CREATE TABLE PlayerItem (user_id INTEGER, item_id INTEGER);
+        ");
+        let window = "ROW_NUMBER() OVER ()";
+        let plan_window_first = |sql: &str| {
+            let parsed = parse(sql).expect(sql).into_iter().next().unwrap();
+            let statement = StatementPlan::from(translate(&parsed).unwrap());
+            let statement = plan_schema_map(&storage, statement).unwrap();
+
+            plan(plan_window(statement).unwrap()).unwrap()
+        };
+        let window_planned =
+            |builder: &dyn Fn() -> Result<StatementPlan>| plan_window(builder().unwrap()).unwrap();
+
+        let sql = "SELECT ROW_NUMBER() OVER () FROM Player";
+        let actual = plan_window_first(sql);
+        let expected = window_planned(&|| table("Player").select().project(window).build());
+        assert_eq!(actual.kind, expected.kind, "{sql}");
+
+        let sql = "SELECT ROW_NUMBER() OVER () FROM Player WHERE id = 1";
+        let actual = plan_window_first(sql);
+        let expected = window_planned(&|| {
+            table("Player")
+                .select()
+                .filter("id = 1")
+                .project(window)
+                .build()
+        });
+        assert_eq!(actual.kind, expected.kind, "{sql}");
+
+        let sql = "
+            SELECT ROW_NUMBER() OVER ()
+            FROM Player
+            JOIN PlayerItem ON PlayerItem.user_id = Player.id
+        ";
+        let actual = plan_window_first(sql);
+        let expected = window_planned(&|| {
+            table("Player")
+                .select()
+                .join("PlayerItem")
+                .hash_executor("PlayerItem.user_id", "Player.id")
+                .project(window)
+                .build()
+        });
+        assert_eq!(actual.kind, expected.kind, "{sql}");
+
+        let sql = "
+            SELECT ROW_NUMBER() OVER ()
+            FROM Player
+            LEFT JOIN PlayerItem ON PlayerItem.user_id = Player.id
+        ";
+        let actual = plan_window_first(sql);
+        let expected = window_planned(&|| {
+            table("Player")
+                .select()
+                .left_join("PlayerItem")
+                .hash_executor("PlayerItem.user_id", "Player.id")
+                .project(window)
+                .build()
+        });
+        assert_eq!(actual.kind, expected.kind, "{sql}");
     }
 
     #[test]

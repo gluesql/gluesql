@@ -6,7 +6,7 @@ mod function;
 use {
     self::function::BreakCase,
     super::{
-        context::{AggregateValues, RowContext, StatementContext},
+        context::{AggregateValues, RowContext, StatementContext, WindowValues},
         query,
     },
     crate::{
@@ -27,13 +27,21 @@ pub fn evaluate<'a, 'b, T>(
     stmt_context: StatementContext<'a>,
     context: Option<&Rc<RowContext<'b>>>,
     aggregated: Option<&Rc<AggregateValues>>,
+    windowed: Option<&Rc<WindowValues>>,
     expr: &'a ExprPlan,
 ) -> Result<Evaluated<'a>>
 where
     'b: 'a,
     T: GStore,
 {
-    evaluate_inner(Some(storage), stmt_context, context, aggregated, expr)
+    evaluate_inner(
+        Some(storage),
+        stmt_context,
+        context,
+        aggregated,
+        windowed,
+        expr,
+    )
 }
 
 pub fn evaluate_stateless<'a, 'b: 'a>(
@@ -48,6 +56,7 @@ pub fn evaluate_stateless<'a, 'b: 'a>(
         StatementContext::EMPTY,
         context.as_ref(),
         None,
+        None,
         expr,
     )
 }
@@ -57,13 +66,14 @@ fn evaluate_inner<'a, 'b, T>(
     stmt_context: StatementContext<'a>,
     context: Option<&Rc<RowContext<'b>>>,
     aggregated: Option<&Rc<AggregateValues>>,
+    windowed: Option<&Rc<WindowValues>>,
     expr: &'a ExprPlan,
 ) -> Result<Evaluated<'a>>
 where
     'b: 'a,
     T: GStore,
 {
-    let eval = |expr| evaluate_inner(storage, stmt_context, context, aggregated, expr);
+    let eval = |expr| evaluate_inner(storage, stmt_context, context, aggregated, windowed, expr);
 
     match expr {
         ExprPlan::Literal(literal) => Ok(expr::literal(literal)),
@@ -149,8 +159,18 @@ where
             }
             None => Err(EvaluateError::AggregateSlotValueMissing(aggr.clone()).into()),
         },
+        ExprPlan::Window(window) => {
+            let slot = window
+                .slot
+                .ok_or_else(|| EvaluateError::UnplannedWindow(window.clone()))?;
+            let value = windowed
+                .and_then(|windowed| windowed.get(slot))
+                .ok_or(EvaluateError::MalformedPlanWindowSlot(slot))?;
+
+            Ok(Evaluated::Value(Cow::Owned(value.clone())))
+        }
         ExprPlan::Function(func) => {
-            evaluate_function(storage, stmt_context, context, aggregated, func)
+            evaluate_function(storage, stmt_context, context, aggregated, windowed, func)
         }
         ExprPlan::InList {
             expr,
@@ -346,11 +366,12 @@ fn evaluate_function<'a, 'b: 'a, T: GStore>(
     stmt_context: StatementContext<'a>,
     context: Option<&Rc<RowContext<'b>>>,
     aggregated: Option<&Rc<AggregateValues>>,
+    windowed: Option<&Rc<WindowValues>>,
     func: &'a FunctionPlan,
 ) -> Result<Evaluated<'a>> {
     use function as f;
 
-    let eval = |expr| evaluate_inner(storage, stmt_context, context, aggregated, expr);
+    let eval = |expr| evaluate_inner(storage, stmt_context, context, aggregated, windowed, expr);
 
     let name = func.to_string();
 
@@ -413,6 +434,7 @@ fn evaluate_function<'a, 'b: 'a, T: GStore>(
                 Some(storage),
                 stmt_context,
                 Some(&context),
+                None,
                 None,
                 &definition.body,
             )?;
@@ -768,11 +790,13 @@ mod tests {
         super::{EvaluateError, evaluate, evaluate_stateless},
         crate::{
             ast::{Expr, Projection, SelectItem, SetExpr, Statement},
-            executor::context::{AggregateValues, StatementContext},
+            data::Value,
+            executor::context::{AggregateValues, StatementContext, WindowValues},
             mock::MockStorage,
             parse_sql::{parse, parse_expr},
             plan::{
                 AggregateExprPlan, AggregateFunctionPlan, CountArgExprPlan, ExprPlan, FunctionPlan,
+                WindowExprPlan, WindowFunctionPlan, WindowSpecPlan,
             },
             result::Error,
             translate::{NO_PARAMS, translate, translate_expr},
@@ -832,6 +856,7 @@ mod tests {
             StatementContext::EMPTY,
             None,
             Some(&aggregated),
+            None,
             &expr,
         );
 
@@ -841,6 +866,52 @@ mod tests {
                 Box::new(aggregate)
             )))
         );
+    }
+
+    fn window_expr(slot: Option<usize>) -> (ExprPlan, WindowExprPlan) {
+        let window = WindowExprPlan {
+            func: WindowFunctionPlan::RowNumber,
+            over: WindowSpecPlan {
+                partition_by: Vec::new(),
+                order_by: Vec::new(),
+            },
+            slot,
+        };
+
+        (ExprPlan::Window(Box::new(window.clone())), window)
+    }
+
+    #[test]
+    fn window_requires_planned_slot() {
+        let (expr, window) = window_expr(None);
+        let storage = MockStorage::default();
+
+        let actual = evaluate(&storage, StatementContext::EMPTY, None, None, None, &expr);
+        let expected = Err(Error::from(EvaluateError::UnplannedWindow(Box::new(
+            window,
+        ))));
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn window_slot_must_have_a_value() {
+        let (expr, _) = window_expr(Some(1));
+        let storage = MockStorage::default();
+        let windowed = Rc::new(WindowValues::new(vec![Value::I64(1)]));
+
+        let actual = evaluate(
+            &storage,
+            StatementContext::EMPTY,
+            None,
+            None,
+            Some(&windowed),
+            &expr,
+        );
+        let expected = Err(Error::from(EvaluateError::MalformedPlanWindowSlot(1)));
+        assert_eq!(actual, expected);
+
+        let actual = evaluate(&storage, StatementContext::EMPTY, None, None, None, &expr);
+        assert_eq!(actual, expected);
     }
 
     #[test]
@@ -864,7 +935,7 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                evaluate(&storage, StatementContext::EMPTY, None, None, &expr),
+                evaluate(&storage, StatementContext::EMPTY, None, None, None, &expr),
                 Err(Error::Evaluate(expected))
             );
         }

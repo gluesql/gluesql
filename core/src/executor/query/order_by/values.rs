@@ -52,7 +52,7 @@ fn sort<T: GStore>(
         let keys = order_by
             .iter()
             .map(|OrderByExprPlan { expr, asc }| {
-                evaluate(storage, stmt_context, Some(&context), None, expr)
+                evaluate(storage, stmt_context, Some(&context), None, None, expr)
                     .and_then(Value::try_from)
                     .and_then(Key::try_from)
                     .map(|key| (key, *asc))

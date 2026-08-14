@@ -1,5 +1,5 @@
 use {
-    super::super::visit_mut::visit_mut_expr,
+    super::super::visit_mut::{visit_mut_expr, visit_mut_window},
     crate::{
         ast::Literal,
         data::SCHEMALESS_DOC_COLUMN,
@@ -10,7 +10,7 @@ use {
             LimitInputPlan, LimitPlan, NestedLoopJoinInputPlan, NestedLoopJoinPlan,
             OffsetInputPlan, OffsetPlan, ProjectInputPlan, ProjectPlan, ProjectionPlan, QueryPlan,
             SchemaMap, SelectItemPlan, SelectOrderByPlan, SourcePlan, ValuesOrderByPlan,
-            ValuesPlan,
+            ValuesPlan, WindowExprPlan, WindowInputPlan,
         },
     },
     std::{collections::HashSet, mem},
@@ -152,6 +152,13 @@ fn transform_project(schema_map: &SchemaMap, project: &mut ProjectPlan) -> Query
             transform_query_expr(schema_map, &mut having.expr, &state);
             state
         }
+        ProjectInputPlan::Window(window) => {
+            let state = transform_window_input(schema_map, &mut window.input);
+            for window_slot in &mut window.window_slots {
+                transform_window_slot(schema_map, window_slot, &state);
+            }
+            state
+        }
     };
     let (base_source, has_join) = project_source(input);
     rewrite_projection(schema_map, projection, base_source, has_join, &state);
@@ -183,6 +190,29 @@ fn transform_aggregation_input(
         AggregationInputPlan::LeftOuterJoin(join) => transform_left_outer_join(schema_map, join),
         AggregationInputPlan::Filter(filter) => transform_filter(schema_map, filter),
     }
+}
+
+fn transform_window_input(
+    schema_map: &SchemaMap,
+    input: &mut WindowInputPlan,
+) -> QueryRewriteState {
+    match input {
+        WindowInputPlan::Source(relation) => transform_source(schema_map, relation),
+        WindowInputPlan::InnerJoin(join) => transform_inner_join(schema_map, join),
+        WindowInputPlan::LeftOuterJoin(join) => transform_left_outer_join(schema_map, join),
+        WindowInputPlan::Filter(filter) => transform_filter(schema_map, filter),
+    }
+}
+
+/// Rewrites a window expression's own `OVER` clause and function arguments
+/// (including any subqueries reachable from them), walking its children via
+/// `visit_mut_window` instead of hand-enumerating them.
+fn transform_window_slot(
+    schema_map: &SchemaMap,
+    window: &mut WindowExprPlan,
+    state: &QueryRewriteState,
+) {
+    visit_mut_window(window, &mut |e| rewrite_node(schema_map, e, state));
 }
 
 fn transform_source(schema_map: &SchemaMap, relation: &mut SourcePlan) -> QueryRewriteState {
@@ -390,7 +420,17 @@ fn project_source(input: &ProjectInputPlan) -> (&SourcePlan, bool) {
 }
 
 fn transform_query_expr(schema_map: &SchemaMap, expr: &mut ExprPlan, state: &QueryRewriteState) {
-    visit_mut_expr(expr, &mut |e| match e {
+    visit_mut_expr(expr, &mut |e| rewrite_node(schema_map, e, state));
+}
+
+/// Rewrites a single expression node in place: unqualified identifiers and
+/// aliased identifiers under a schemaless table become `doc[...]` array
+/// indexing, and subqueries are recursively transformed. Shared by the
+/// generic expression walk (`transform_query_expr`, via `visit_mut_expr`)
+/// and the window-expression walk (`transform_window_slot`, via
+/// `visit_mut_window`) so both rewrite identically.
+fn rewrite_node(schema_map: &SchemaMap, e: &mut ExprPlan, state: &QueryRewriteState) {
+    match e {
         ExprPlan::Identifier(ident) => {
             if state.rewrite_unqualified_identifiers {
                 *e = ExprPlan::ArrayIndex {
@@ -416,7 +456,7 @@ fn transform_query_expr(schema_map: &SchemaMap, expr: &mut ExprPlan, state: &Que
             transform_query(schema_map, subquery.as_mut());
         }
         _ => {}
-    });
+    }
 }
 
 fn transform_wildcard_projection(
@@ -460,9 +500,11 @@ mod tests {
     use {
         super::transform_query,
         crate::{
+            ast::Statement,
             mock::run,
             parse_sql::parse_query,
-            plan::{QueryPlan, SchemaMap},
+            plan::{QueryPlan, SchemaMap, StatementPlan, StatementPlanKind},
+            planner::plan_window,
             store::Store,
             translate::{NO_PARAMS, translate_query},
         },
@@ -473,6 +515,79 @@ mod tests {
         translate_query(&parse_query(sql).expect(sql), NO_PARAMS)
             .expect(sql)
             .into()
+    }
+
+    #[test]
+    fn window() {
+        let storage = run("CREATE TABLE Doc");
+        let schema = storage.fetch_schema("Doc").unwrap().unwrap();
+        let schema_map = SchemaMap::from([("Doc".to_owned(), schema.into())]);
+        let windowed = |sql: &str| {
+            let statement = plan_window(StatementPlan::from(Statement::Query(
+                translate_query(&parse_query(sql).expect(sql), NO_PARAMS).expect(sql),
+            )))
+            .expect(sql);
+            let StatementPlanKind::Query(query) = statement.kind else {
+                panic!("expected query: {sql}");
+            };
+            query
+        };
+        let test = |actual: &str, expected: &str, name: &str| {
+            let mut result = windowed(actual);
+            transform_query(&schema_map, &mut result);
+
+            assert_eq!(
+                result,
+                windowed(expected),
+                "\n[{name}]\nactual: {actual}\nexpected: {expected}"
+            );
+        };
+
+        let actual = "
+            SELECT SUM(x) OVER (PARTITION BY y ORDER BY z) AS r
+            FROM Doc
+        ";
+        let expected = "
+            SELECT SUM(_doc['x']) OVER (PARTITION BY _doc['y'] ORDER BY _doc['z']) AS r
+            FROM Doc
+        ";
+        test(actual, expected, "source");
+
+        let actual = "
+            SELECT LAG(x, 1, (SELECT y FROM Doc)) OVER () AS r
+            FROM Doc
+            WHERE z
+        ";
+        let expected = "
+            SELECT LAG(_doc['x'], 1, (SELECT _doc['y'] AS y FROM Doc)) OVER () AS r
+            FROM Doc
+            WHERE _doc['z']
+        ";
+        test(actual, expected, "filter and subquery in window slot");
+
+        let actual = "
+            SELECT ROW_NUMBER() OVER (ORDER BY a.x) AS r
+            FROM Doc a
+            JOIN Doc b ON a.x = b.x
+        ";
+        let expected = "
+            SELECT ROW_NUMBER() OVER (ORDER BY a._doc['x']) AS r
+            FROM Doc a
+            JOIN Doc b ON a._doc['x'] = b._doc['x']
+        ";
+        test(actual, expected, "inner join");
+
+        let actual = "
+            SELECT ROW_NUMBER() OVER (ORDER BY a.x) AS r
+            FROM Doc a
+            LEFT JOIN Doc b ON a.x = b.x
+        ";
+        let expected = "
+            SELECT ROW_NUMBER() OVER (ORDER BY a._doc['x']) AS r
+            FROM Doc a
+            LEFT JOIN Doc b ON a._doc['x'] = b._doc['x']
+        ";
+        test(actual, expected, "left outer join");
     }
 
     #[test]

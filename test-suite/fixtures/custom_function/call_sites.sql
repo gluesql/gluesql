@@ -123,3 +123,19 @@ SELECT column1 FROM FunctionValues;
 CREATE TABLE Defaults (x INT DEFAULT inc(1));
 -- @expect: error Evaluate.UnplannedCustomFunction
 -- @json: "INC"
+
+CREATE TABLE WindowItem (id INT, v INT);
+-- @expect: payload Create
+
+INSERT INTO WindowItem VALUES (1, 10), (2, 20);
+-- @expect: payload Insert
+-- @json: 2
+
+-- @name: Window function arguments, PARTITION BY and ORDER BY can call custom functions
+SELECT id, SUM(inc(v)) OVER (PARTITION BY inc(0) ORDER BY inc(v)) AS total
+FROM WindowItem ORDER BY id;
+-- @expect:
+-- | id: I64 | total: I64 |
+-- | ------- | ---------- |
+-- | 1       | 11         |
+-- | 2       | 32         |
