@@ -5,7 +5,7 @@ mod series;
 mod table;
 
 use {
-    super::{SelectedRows, SelectedSources, SourceColumns},
+    super::{QueryError, SelectedRows, SelectedSources, SourceColumns},
     crate::{
         data::Row,
         executor::context::{RowContext, StatementContext},
@@ -26,6 +26,27 @@ pub(super) struct SourceRows<'a> {
     pub(super) rows: Box<dyn Iterator<Item = Result<Row>> + 'a>,
 }
 
+fn apply_column_aliases(
+    alias_name: &str,
+    original_names: &[String],
+    alias_columns: &[String],
+) -> Result<Vec<String>> {
+    if alias_columns.len() > original_names.len() {
+        return Err(QueryError::TooManyColumnAliases(
+            alias_name.to_owned(),
+            original_names.len(),
+            alias_columns.len(),
+        )
+        .into());
+    }
+
+    Ok(alias_columns
+        .iter()
+        .chain(&original_names[alias_columns.len()..])
+        .cloned()
+        .collect())
+}
+
 pub(super) fn execute<'a, T: GStore>(
     storage: &'a T,
     stmt_context: StatementContext<'a>,
@@ -35,7 +56,7 @@ pub(super) fn execute<'a, T: GStore>(
         SourcePlan::Native(native) => Ok(native::execute(storage, native)),
         SourcePlan::Table(table) => table::execute(storage, stmt_context, table),
         SourcePlan::Derived(derived) => derived::execute(storage, stmt_context, derived),
-        SourcePlan::Series(series) => Ok(series::execute(storage, stmt_context, series)),
+        SourcePlan::Series(series) => series::execute(storage, stmt_context, series),
         SourcePlan::Dictionary(dictionary) => dictionary::execute(storage, dictionary),
     }
 }

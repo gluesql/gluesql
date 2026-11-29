@@ -14,6 +14,18 @@ WHERE CREATED > NOW() - INTERVAL 1 MINUTE
 -- | ---------------- | ---------------- |
 -- | "Meta"           | "TABLE"          |
 
+SELECT name, OBJECT_TYPE FROM GLUE_OBJECTS AS o(name)
+-- @expect:
+-- | name: Str | OBJECT_TYPE: Str |
+-- | --------- | ---------------- |
+-- | "Meta"    | "TABLE"          |
+
+SELECT OBJECT_TYPE, OBJECT_NAME FROM GLUE_OBJECTS AS o(OBJECT_TYPE, OBJECT_NAME)
+-- @expect:
+-- | OBJECT_TYPE: Str | OBJECT_NAME: Str |
+-- | ---------------- | ---------------- |
+-- | "Meta"           | "TABLE"          |
+
 DROP TABLE Meta
 -- @expect: payload DropTable
 -- @json: 1

@@ -47,6 +47,35 @@ SELECT * FROM GLUE_TABLES
 -- | "Foo"           | "this is table comment" |
 -- | "Zoo"           | NULL                    |
 
+SELECT * FROM GLUE_TABLES AS t(name)
+-- @expect:
+-- | name: Str | COMMENT: Str            |
+-- | --------- | ----------------------- |
+-- | "Bar"     | NULL                    |
+-- | "Foo"     | "this is table comment" |
+-- | "Zoo"     | NULL                    |
+
+SELECT name FROM GLUE_TABLES AS t(name)
+-- @expect:
+-- | name: Str |
+-- | --------- |
+-- | "Bar"     |
+-- | "Foo"     |
+-- | "Zoo"     |
+
+SELECT TABLE_NAME FROM GLUE_TABLES AS t(name)
+-- @expect: error Evaluate.IdentifierNotFound
+-- @json: "TABLE_NAME"
+
+SELECT * FROM GLUE_TABLES AS t(a, b, c)
+-- @expect: error Query.TooManyColumnAliases
+-- @json:
+-- [
+--   "t",
+--   2,
+--   3
+-- ]
+
 SELECT * FROM GLUE_TABLE_COLUMNS
 -- @expect:
 -- | TABLE_NAME: Str | COLUMN_NAME: Str | COLUMN_ID: I64 | NULLABLE: Bool | KEY: Str      | DEFAULT: Str | COMMENT: Str |
