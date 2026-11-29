@@ -1,5 +1,5 @@
 use {
-    super::{super::SourceColumns, PreparedSource, SourceRows},
+    super::{super::SourceColumns, PreparedSource, SourceRows, apply_column_aliases},
     crate::{
         ast::{ColumnDef, ColumnUniqueOption, Dictionary, ToSql, ToSqlUnquoted},
         data::{Row, Value},
@@ -19,7 +19,7 @@ pub(super) fn execute<'a, T: GStore>(
     storage: &'a T,
     dictionary: &'a DictionarySourcePlan,
 ) -> Result<PreparedSource<'a>> {
-    let names = match dictionary.dictionary {
+    let names: Vec<String> = match dictionary.dictionary {
         Dictionary::GlueObjects => {
             let mut metadata_columns = BTreeSet::new();
             for meta in storage.scan_table_meta()? {
@@ -50,6 +50,7 @@ pub(super) fn execute<'a, T: GStore>(
             "UNIQUENESS".to_owned(),
         ],
     };
+    let names = apply_column_aliases(&dictionary.alias.name, &names, &dictionary.alias.columns)?;
 
     let output = SourceColumns {
         alias: &dictionary.alias.name,
