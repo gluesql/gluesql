@@ -57,6 +57,34 @@ SELECT * FROM SERIES(-1)
 -- @expect: error Query.InvalidSeriesSize
 -- @json: -1
 
+SELECT * FROM SERIES(3) AS numbers(value)
+-- @expect:
+-- | value: I64 |
+-- | ---------- |
+-- | 1          |
+-- | 2          |
+-- | 3          |
+
+SELECT numbers.value FROM SERIES(3) AS numbers(value) WHERE value > 1
+-- @expect:
+-- | value: I64 |
+-- | ---------- |
+-- | 2          |
+-- | 3          |
+
+SELECT N FROM SERIES(3) AS numbers(value)
+-- @expect: error Evaluate.IdentifierNotFound
+-- @json: "N"
+
+SELECT * FROM SERIES(3) AS numbers(a, b)
+-- @expect: error Query.TooManyColumnAliases
+-- @json:
+-- [
+--   "numbers",
+--   1,
+--   2
+-- ]
+
 SELECT 1, 'a', true, 1 + 2, 'a' || 'b'
 -- @expect:
 -- | 1: I64 | 'a': Str | true: Bool | 1 + 2: I64 | "'a' \u007c\u007c 'b'": Str |
