@@ -412,12 +412,20 @@ impl ToSqlUnquoted for TableAlias {
 
 impl TableAlias {
     fn to_sql_with(&self, quoted: bool) -> String {
-        let TableAlias { name, .. } = self;
-
-        if quoted {
-            format!(r#"AS "{name}""#)
+        let TableAlias { name, columns } = self;
+        let (name, columns) = if quoted {
+            (
+                format!(r#""{name}""#),
+                columns.iter().map(|c| format!(r#""{c}""#)).join(", "),
+            )
         } else {
+            (name.to_owned(), columns.join(", "))
+        };
+
+        if columns.is_empty() {
             format!("AS {name}")
+        } else {
+            format!("AS {name}({columns})")
         }
     }
 }
@@ -1059,6 +1067,14 @@ mod tests {
         }
         .to_sql();
         assert_eq!(actual, expected);
+
+        let actual = r#"AS "F"("a", "b")"#;
+        let expected = TableAlias {
+            name: "F".to_owned(),
+            columns: vec!["a".to_owned(), "b".to_owned()],
+        }
+        .to_sql();
+        assert_eq!(actual, expected);
     }
 
     #[test]
@@ -1067,6 +1083,14 @@ mod tests {
         let expected = TableAlias {
             name: "F".to_owned(),
             columns: Vec::new(),
+        }
+        .to_sql_unquoted();
+        assert_eq!(actual, expected);
+
+        let actual = "AS F(a, b)";
+        let expected = TableAlias {
+            name: "F".to_owned(),
+            columns: vec!["a".to_owned(), "b".to_owned()],
         }
         .to_sql_unquoted();
         assert_eq!(actual, expected);
