@@ -416,7 +416,10 @@ impl TableAlias {
         let (name, columns) = if quoted {
             (
                 format!(r#""{name}""#),
-                columns.iter().map(|c| format!(r#""{c}""#)).join(", "),
+                columns
+                    .iter()
+                    .map(|c| format!(r#""{}""#, c.replace('"', r#""""#)))
+                    .join(", "),
             )
         } else {
             (name.to_owned(), columns.join(", "))
@@ -1072,6 +1075,14 @@ mod tests {
         let expected = TableAlias {
             name: "F".to_owned(),
             columns: vec!["a".to_owned(), "b".to_owned()],
+        }
+        .to_sql();
+        assert_eq!(actual, expected);
+
+        let actual = r#"AS "F"("a""b")"#;
+        let expected = TableAlias {
+            name: "F".to_owned(),
+            columns: vec![r#"a"b"#.to_owned()],
         }
         .to_sql();
         assert_eq!(actual, expected);
