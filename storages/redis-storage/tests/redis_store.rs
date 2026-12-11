@@ -60,6 +60,7 @@ impl Tester<RedisStorage> for RedisStorageTester {
 
 generate_store_tests!(test, RedisStorageTester);
 generate_alter_table_tests!(test, RedisStorageTester);
+generate_drop_primary_key_tests!(test, RedisStorageTester);
 generate_metadata_table_tests!(test, RedisStorageTester);
 
 macro_rules! exec {

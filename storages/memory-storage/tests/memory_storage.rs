@@ -20,6 +20,7 @@ impl Tester<MemoryStorage> for MemoryTester {
 generate_store_tests!(test, MemoryTester);
 
 generate_alter_table_tests!(test, MemoryTester);
+generate_drop_primary_key_tests!(test, MemoryTester);
 
 generate_metadata_table_tests!(test, MemoryTester);
 
@@ -35,31 +36,6 @@ macro_rules! test {
     ($glue: ident $sql: expr, $result: expr) => {
         assert_eq!($glue.execute($sql), $result);
     };
-}
-
-#[test]
-fn dropping_primary_key_preserves_rows_after_insert() {
-    use gluesql_core::prelude::{Payload, Value};
-
-    let mut glue = Glue::new(MemoryStorage::default());
-
-    exec!(glue "CREATE TABLE Items (id INTEGER PRIMARY KEY, quantity INTEGER);");
-    exec!(glue "INSERT INTO Items VALUES (1, 10), (3, 20);");
-    exec!(glue "ALTER TABLE Items DROP COLUMN id;");
-    exec!(glue "INSERT INTO Items VALUES (30), (40);");
-
-    test!(
-        glue "SELECT quantity FROM Items ORDER BY quantity;",
-        Ok(vec![Payload::Select {
-            labels: vec!["quantity".to_owned()],
-            rows: vec![
-                vec![Value::I64(10)],
-                vec![Value::I64(20)],
-                vec![Value::I64(30)],
-                vec![Value::I64(40)],
-            ],
-        }])
-    );
 }
 
 #[test]

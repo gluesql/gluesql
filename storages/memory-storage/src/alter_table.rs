@@ -4,8 +4,9 @@ use {
         ast::ColumnDef,
         data::Value,
         error::{AlterTableError, Result},
-        store::AlterTable,
+        store::{AlterTable, StoreMut},
     },
+    std::mem,
 };
 
 impl AlterTable for MemoryStorage {
@@ -108,13 +109,26 @@ impl AlterTable for MemoryStorage {
 
         match column_index {
             Some(column_index) => {
-                column_defs.remove(column_index);
+                let removed = column_defs.remove(column_index);
+                let rekey = removed.unique.is_some_and(|unique| unique.is_primary)
+                    && !column_defs.iter().any(|column| {
+                        column
+                            .unique
+                            .as_ref()
+                            .is_some_and(|unique| unique.is_primary)
+                    });
 
                 for row in item.rows.values_mut() {
                     if row.len() <= column_index {
                         continue;
                     }
                     row.remove(column_index);
+                }
+
+                if rekey {
+                    let rows = mem::take(&mut item.rows).into_values().collect();
+
+                    self.append_data(table_name, rows)?;
                 }
             }
             None if if_exists => {}
