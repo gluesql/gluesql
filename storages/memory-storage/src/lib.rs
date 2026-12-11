@@ -16,7 +16,7 @@ use {
         },
     },
     serde::{Deserialize, Serialize},
-    std::collections::{BTreeMap, HashMap},
+    std::collections::{BTreeMap, HashMap, btree_map::Entry},
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -142,9 +142,13 @@ impl StoreMut for MemoryStorage {
     fn append_data(&mut self, table_name: &str, rows: Vec<Vec<Value>>) -> Result<()> {
         if let Some(item) = self.items.get_mut(table_name) {
             for row in rows {
-                self.id_counter += 1;
-
-                item.rows.insert(Key::I64(self.id_counter), row);
+                loop {
+                    self.id_counter += 1;
+                    if let Entry::Vacant(entry) = item.rows.entry(Key::I64(self.id_counter)) {
+                        entry.insert(row);
+                        break;
+                    }
+                }
             }
         }
 
