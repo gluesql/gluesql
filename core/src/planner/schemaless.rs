@@ -93,24 +93,22 @@ fn transform_single_table_expr(
     table_is_schemaless: bool,
 ) {
     visit_mut_expr(expr, &mut |e| match e {
-        ExprPlan::Identifier(ident) => {
-            if table_is_schemaless {
-                *e = ExprPlan::ArrayIndex {
-                    obj: Box::new(ExprPlan::Identifier(SCHEMALESS_DOC_COLUMN.to_owned())),
-                    indexes: vec![ExprPlan::Literal(Literal::QuotedString(ident.to_owned()))],
-                };
-            }
+        ExprPlan::Identifier(ident) if table_is_schemaless => {
+            *e = ExprPlan::ArrayIndex {
+                obj: Box::new(ExprPlan::Identifier(SCHEMALESS_DOC_COLUMN.to_owned())),
+                indexes: vec![ExprPlan::Literal(Literal::QuotedString(ident.to_owned()))],
+            };
         }
-        ExprPlan::CompoundIdentifier { alias, ident } => {
-            if table_is_schemaless && alias == table_name {
-                *e = ExprPlan::ArrayIndex {
-                    obj: Box::new(ExprPlan::CompoundIdentifier {
-                        alias: alias.to_owned(),
-                        ident: SCHEMALESS_DOC_COLUMN.to_owned(),
-                    }),
-                    indexes: vec![ExprPlan::Literal(Literal::QuotedString(ident.to_owned()))],
-                };
-            }
+        ExprPlan::CompoundIdentifier { alias, ident }
+            if table_is_schemaless && alias == table_name =>
+        {
+            *e = ExprPlan::ArrayIndex {
+                obj: Box::new(ExprPlan::CompoundIdentifier {
+                    alias: alias.to_owned(),
+                    ident: SCHEMALESS_DOC_COLUMN.to_owned(),
+                }),
+                indexes: vec![ExprPlan::Literal(Literal::QuotedString(ident.to_owned()))],
+            };
         }
         ExprPlan::Subquery(subquery)
         | ExprPlan::Exists { subquery, .. }
