@@ -35,6 +35,7 @@ gluesql-shared-memory-storage = { path = "./storages/shared-memory-storage", ver
 gluesql-redb-storage = { path = "./storages/redb-storage", version = "0.21.0" }
 gluesql-sqlite-storage = { path = "./storages/sqlite-storage", version = "0.21.0" }
 gluesql-slatedb-storage = { path = "./storages/slatedb-storage", version = "0.21.0" }
+gluesql-varaq-storage = { path = "./storages/varaq-storage", version = "0.21.0" }
 gluesql-json-storage = { path = "./storages/json-storage", version = "0.21.0" }
 gluesql-csv-storage = { path = "./storages/csv-storage", version = "0.21.0" }
 gluesql-composite-storage = { path = "./storages/composite-storage", version = "0.21.0" }
