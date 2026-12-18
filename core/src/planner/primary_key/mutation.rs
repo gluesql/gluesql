@@ -10,6 +10,10 @@ use crate::{
 /// candidate row, including its original literal/equality semantics.
 pub(super) fn mutation_key(schema: &SchemaPlan, table: &str, filter: &ExprPlan) -> Option<Key> {
     let columns = schema.column_defs.as_deref()?;
+    // INSERT builds storage keys from the first declared primary column.
+    let primary_key = columns
+        .iter()
+        .find(|column| column.unique.is_some_and(|unique| unique.is_primary))?;
     let column = |expr: &ExprPlan| {
         let name = match expr {
             ExprPlan::Identifier(name) => name,
@@ -47,11 +51,10 @@ pub(super) fn mutation_key(schema: &SchemaPlan, table: &str, filter: &ExprPlan) 
                     key = [(left, right), (right, left)]
                         .into_iter()
                         .find_map(|(lhs, rhs)| {
-                            let pk = column(lhs)?;
-                            if !pk.unique.is_some_and(|u| u.is_primary) {
+                            if column(lhs)?.name != primary_key.name {
                                 return None;
                             }
-                            literal_key(pk, rhs)
+                            literal_key(primary_key, rhs)
                         });
                 }
             }

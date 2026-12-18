@@ -209,6 +209,11 @@ pub fn execute<T: GStore + GStoreMut>(
             )?;
 
             let foreign_keys = Rc::new(foreign_keys.clone());
+            // Unique validation identifies rows by their scan keys, which can
+            // differ from the logical primary key used for a point lookup.
+            let primary_key = primary_key
+                .as_ref()
+                .filter(|_| !update.requires_unique_scan());
 
             let rows = fetch(
                 storage,
@@ -216,7 +221,7 @@ pub fn execute<T: GStore + GStoreMut>(
                 table_name,
                 all_columns,
                 selection.as_ref(),
-                primary_key.as_ref(),
+                primary_key,
             )?
             .map(|item| {
                 let (key, row) = item?;
