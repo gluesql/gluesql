@@ -184,6 +184,7 @@ pub fn execute<T: GStore + GStoreMut>(
             table_name,
             selection,
             assignments,
+            primary_key,
         } => {
             let SchemaPlan {
                 column_defs,
@@ -215,6 +216,7 @@ pub fn execute<T: GStore + GStoreMut>(
                 table_name,
                 all_columns,
                 selection.as_ref(),
+                primary_key.as_ref(),
             )?
             .map(|item| {
                 let (key, row) = item?;
@@ -239,7 +241,14 @@ pub fn execute<T: GStore + GStoreMut>(
         StatementPlanKind::Delete {
             table_name,
             selection,
-        } => delete(storage, stmt_context, table_name, selection.as_ref()),
+            primary_key,
+        } => delete(
+            storage,
+            stmt_context,
+            table_name,
+            selection.as_ref(),
+            primary_key.as_ref(),
+        ),
 
         //- Selection
         StatementPlanKind::Query(query) => select::execute(storage, stmt_context, query),
