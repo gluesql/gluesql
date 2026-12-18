@@ -25,11 +25,21 @@ const INDEX: u8 = 0x03;
 
 pub(crate) const FORMAT_VERSION: &[u8] = b"format-version";
 pub(crate) const NEXT_TABLE_ID: &[u8] = b"next-table-id";
+const FENCE: &[u8] = b"fence";
 
 pub(crate) fn meta(name: &[u8]) -> Vec<u8> {
     let mut key = Vec::with_capacity(1 + name.len());
     key.push(META);
     key.extend_from_slice(name);
+    key
+}
+
+/// A worker's fence. Under snapshot isolation, a transaction writes its worker's fence before
+/// its first write, and a schema change writes every worker's. Two writers on different workers
+/// never write the same fence; a schema change and any writer always do.
+pub(crate) fn fence(worker: usize) -> Vec<u8> {
+    let mut key = meta(FENCE);
+    key.extend_from_slice(&(worker as u64).to_be_bytes());
     key
 }
 
@@ -68,11 +78,9 @@ pub(crate) fn table_indexes(table: u32) -> Vec<u8> {
 /// The entries of one index.
 pub(crate) fn index(table: u32, index_name: &str) -> Vec<u8> {
     let mut key = table_indexes(table);
-    // The name is length-prefixed so that one index's name being a prefix of another's cannot
-    // make their entries interleave.
-    let len = u16::try_from(index_name.len()).unwrap_or(u16::MAX);
-    key.extend_from_slice(&len.to_be_bytes());
-    key.extend_from_slice(&index_name.as_bytes()[..usize::from(len)]);
+    // The name is escaped and terminated, so that one index's name being a prefix of another's
+    // cannot make their entries interleave.
+    push_escaped(&mut key, index_name.as_bytes());
     key
 }
 
@@ -165,6 +173,14 @@ mod tests {
         let short = index(1, "a");
         let long = index(1, "ab");
         assert!(!long.starts_with(&short));
+    }
+
+    #[test]
+    fn long_index_names_stay_distinct() {
+        let name = |last: char| format!("{}{last}", "n".repeat(usize::from(u16::MAX)));
+        let (x, y) = (index(1, &name('x')), index(1, &name('y')));
+        assert_ne!(x, y);
+        assert!(!x.starts_with(&y) && !y.starts_with(&x));
     }
 
     #[test]

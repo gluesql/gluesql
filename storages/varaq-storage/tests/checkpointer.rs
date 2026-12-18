@@ -24,10 +24,11 @@ fn checkpointer_threads() -> usize {
         .count()
 }
 
-/// Waits up to a second for one checkpointer thread: a new thread names itself once it runs.
-fn one_checkpointer_thread() -> bool {
+/// Waits up to a second for `count` checkpointer threads. A new thread names itself once it
+/// runs, and a joined thread can stay listed for a moment while the kernel releases it.
+fn checkpointer_threads_become(count: usize) -> bool {
     let deadline = Instant::now() + Duration::from_secs(1);
-    while checkpointer_threads() != 1 {
+    while checkpointer_threads() != count {
         if Instant::now() > deadline {
             return false;
         }
@@ -52,9 +53,9 @@ fn a_database_joins_its_checkpointer_thread_when_dropped() {
     assert_eq!(checkpointer_threads(), 0);
 
     let database = Database::open(&dir, options, files(Checkpointer::Background)).unwrap();
-    assert!(one_checkpointer_thread());
+    assert!(checkpointer_threads_become(1));
     drop(database);
-    assert_eq!(checkpointer_threads(), 0);
+    assert!(checkpointer_threads_become(0));
 
     let database = Database::open(&dir, options, files(Checkpointer::OnCommit)).unwrap();
     assert_eq!(checkpointer_threads(), 0);

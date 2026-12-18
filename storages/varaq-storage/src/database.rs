@@ -518,12 +518,13 @@ struct Queue {
 
 impl WriterLock {
     fn acquire(&self, timeout: Duration) -> Result<()> {
-        let deadline = Instant::now() + timeout;
         let mut queue = lock_mutex(&self.state);
         if !queue.held && queue.waiting.is_empty() {
             queue.held = true;
             return Ok(());
         }
+        // A timeout too long to add to the clock waits with no deadline.
+        let deadline = Instant::now().checked_add(timeout);
         let ticket = queue.next_ticket;
         queue.next_ticket += 1;
         queue.waiting.push_back(ticket);
@@ -533,6 +534,13 @@ impl WriterLock {
                 queue.held = true;
                 return Ok(());
             }
+            let Some(deadline) = deadline else {
+                queue = self
+                    .changed
+                    .wait(queue)
+                    .unwrap_or_else(PoisonError::into_inner);
+                continue;
+            };
             let now = Instant::now();
             if now >= deadline {
                 queue.waiting.retain(|&waiting| waiting != ticket);

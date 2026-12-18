@@ -66,6 +66,8 @@ enum State<'db> {
 struct Active<'db> {
     tx: Transaction<'db>,
     lock: Lock<'db>,
+    /// Whether this transaction has started writing.
+    wrote: bool,
     /// Tables read in this transaction. A snapshot does not change under it, so entries stay
     /// right until this transaction changes a schema itself, which clears them.
     tables: RefCell<HashMap<String, Option<Arc<TableEntry>>>>,
@@ -125,20 +127,56 @@ impl<'db> VaraqStorage<'db> {
         })
     }
 
-    /// The transaction to write in, taking the writer lock at its first write.
+    /// The transaction to write in. At its first write, a transaction takes the writer lock, or
+    /// under snapshot isolation writes its worker's fence.
     pub(crate) fn writer(&mut self) -> Result<&mut Transaction<'db>> {
         let State::Active(active) = &mut self.state else {
             return Err(StorageError::TransactionNotFound);
         };
-        if let Lock::Reading {
-            serializer,
-            generation,
-        } = active.lock
-        {
-            serializer.start_writing(generation)?;
-            active.lock = Lock::Writing(serializer);
+        if !active.wrote {
+            match active.lock {
+                Lock::Reading {
+                    serializer,
+                    generation,
+                } => {
+                    serializer.start_writing(generation)?;
+                    active.lock = Lock::Writing(serializer);
+                }
+                Lock::Unlocked => active.tx.insert(&keys::fence(self.worker.0), &[])?,
+                Lock::Writing(_) => {}
+            }
+            active.wrote = true;
         }
         Ok(&mut active.tx)
+    }
+
+    /// Under snapshot isolation, a schema change writes every worker's fence. It then conflicts
+    /// with every transaction that writes while it runs, and none of them can commit rows laid
+    /// out for the schema it replaces. Under serializable isolation the writer lock orders
+    /// them already.
+    fn fence_every_worker(&mut self) -> Result<()> {
+        if self.database.serializer().is_some() {
+            return Ok(());
+        }
+        let workers = self.database.store().workers();
+        let tx = self.writer()?;
+        for worker in 0..workers {
+            tx.insert(&keys::fence(worker), &[])?;
+        }
+        Ok(())
+    }
+
+    /// Outside a transaction, a read runs in a transaction of its own on this connection's
+    /// worker, which can hold one transaction at a time. Such a scan is read to its end at
+    /// once, so that the worker is free for the connection's next read.
+    pub(crate) fn finish_if_idle<'a, T: 'a>(
+        &self,
+        rows: Box<dyn Iterator<Item = T> + 'a>,
+    ) -> Box<dyn Iterator<Item = T> + 'a> {
+        match self.state {
+            State::Idle => Box::new(rows.collect::<Vec<_>>().into_iter()),
+            State::Active(_) => rows,
+        }
     }
 
     fn forget_tables(&self) {
@@ -177,6 +215,7 @@ impl<'db> VaraqStorage<'db> {
 
     pub(crate) fn put_table(&mut self, id: u32, schema: &Schema) -> Result<()> {
         let bytes = TableEntry::encode(id, schema)?;
+        self.fence_every_worker()?;
         self.writer()?
             .insert(&keys::schema(&schema.table_name), &bytes)?;
         self.forget_tables();
@@ -197,6 +236,7 @@ impl<'db> VaraqStorage<'db> {
     }
 
     pub(crate) fn remove_table(&mut self, table_name: &str) -> Result<()> {
+        self.fence_every_worker()?;
         self.writer()?.remove(&keys::schema(table_name))?;
         self.forget_tables();
         Ok(())
@@ -265,6 +305,7 @@ impl VaraqStorage<'_> {
                 self.state = State::Active(Box::new(Active {
                     tx,
                     lock,
+                    wrote: false,
                     tables: RefCell::default(),
                 }));
                 Ok(autocommit)
@@ -299,6 +340,7 @@ impl VaraqStorage<'_> {
         self.state = State::Active(Box::new(Active {
             tx,
             lock,
+            wrote: false,
             tables: RefCell::default(),
         }));
         Ok(())
@@ -308,10 +350,12 @@ impl VaraqStorage<'_> {
         let State::Active(active) = std::mem::replace(&mut self.state, State::Idle) else {
             return Ok(());
         };
-        let Active { tx, lock, .. } = *active;
+        let Active {
+            tx, lock, wrote, ..
+        } = *active;
         let committed = tx.commit();
-        // Even a failed commit may have made writes visible: count it as one.
-        lock.release(true);
+        // Even a failed commit may have made its writes visible: count it as one that wrote.
+        lock.release(wrote);
         Ok(committed?)
     }
 
@@ -319,10 +363,15 @@ impl VaraqStorage<'_> {
         let State::Active(active) = std::mem::replace(&mut self.state, State::Idle) else {
             return Ok(());
         };
-        let Active { mut tx, lock, .. } = *active;
+        let Active {
+            mut tx,
+            lock,
+            wrote,
+            ..
+        } = *active;
         let aborted = tx.abort();
         drop(tx);
-        lock.release(aborted.is_err());
+        lock.release(wrote && aborted.is_err());
         Ok(aborted?)
     }
 }

@@ -159,6 +159,11 @@ again. Snapshot isolation allows write skew. GlueSQL checks a `UNIQUE` column
 that is not the primary key by reading the table. Two concurrent transactions
 can therefore both insert the same value.
 
+Under `Isolation::Snapshot`, a schema change (`CREATE` or `DROP` of a table or
+an index, or `ALTER TABLE`) conflicts with every transaction that writes while
+it runs. Whichever writes second fails with a write conflict, so no
+transaction can commit rows laid out for a schema that has since changed.
+
 ## Durability
 
 `Durability::Durable` returns from a commit once its log records are on the

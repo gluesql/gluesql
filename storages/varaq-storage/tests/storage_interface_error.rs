@@ -1,12 +1,12 @@
-//! Errors returned to callers of the storage traits, including calls `GlueSQL`'s executor does
-//! not make.
+//! Callers of the storage traits, including calls `GlueSQL`'s executor does not make, and the
+//! errors they get.
 
 use {
     gluesql_core::{
         data::{Key, Schema, Value},
         error::Error,
         prelude::{Glue, Payload},
-        store::{StoreMut, Transaction},
+        store::{ScanColumns, Store, StoreMut, Transaction},
     },
     gluesql_varaq_storage::{Database, Options, StorageError},
 };
@@ -98,4 +98,23 @@ fn renaming_a_table_onto_another_is_refused() {
             rows: vec![vec![Value::I64(2)]],
         }]
     );
+}
+
+#[test]
+fn a_scan_outside_a_transaction_leaves_the_connection_free() {
+    let database = database();
+    let mut glue = Glue::new(database.connect().unwrap());
+    glue.execute("CREATE TABLE item (id INTEGER PRIMARY KEY); INSERT INTO item VALUES (1), (2);")
+        .unwrap();
+
+    // Each read outside a transaction uses the connection's one worker.
+    let storage = &glue.storage;
+    let mut rows = storage.scan_data("item", ScanColumns::All).unwrap();
+    assert_eq!(rows.next().unwrap().unwrap().0, Key::I64(1));
+    assert!(storage.fetch_schema("item").unwrap().is_some());
+    assert_eq!(
+        storage.scan_data("item", ScanColumns::All).unwrap().count(),
+        2
+    );
+    assert_eq!(rows.next().unwrap().unwrap().0, Key::I64(2));
 }

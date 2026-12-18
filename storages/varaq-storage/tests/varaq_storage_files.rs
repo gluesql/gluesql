@@ -25,6 +25,8 @@ impl Tester<VaraqStorage<'static>> for VaraqFileTester {
         };
         let database =
             Database::open(&dir, options, files).expect("[VaraqFileTester] failed to open store");
+        // A connection borrows its database, and the suite keeps a connection for a whole test,
+        // so each test's small database is leaked to outlive it.
         let database = Box::leak(Box::new(database));
         let glue = Glue::new(
             database

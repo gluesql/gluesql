@@ -18,6 +18,8 @@ impl Tester<VaraqStorage<'static>> for VaraqTester {
             ..Options::default()
         };
         let database = Database::in_memory(options).expect("[VaraqTester] failed to create store");
+        // A connection borrows its database, and the suite keeps a connection for a whole test,
+        // so each test's small database is leaked to outlive it.
         let database = Box::leak(Box::new(database));
         let glue = Glue::new(
             database

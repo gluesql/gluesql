@@ -70,10 +70,10 @@ impl Store for VaraqStorage<'_> {
             Ok(core::decode_row(&bytes)?)
         });
         let ScanColumns::Selected(selected) = columns else {
-            return Ok(Box::new(rows));
+            return Ok(self.finish_if_idle(Box::new(rows)));
         };
         let positions: Vec<usize> = selected.iter().map(|(_, position)| *position).collect();
-        Ok(Box::new(rows.map(move |row: Result<(Key, Vec<Value>)>| {
+        let rows = rows.map(move |row: Result<(Key, Vec<Value>)>| {
             let (key, row) = row?;
             let mut wanted = positions.iter().copied().peekable();
             let row = row
@@ -82,7 +82,8 @@ impl Store for VaraqStorage<'_> {
                 .filter_map(|(i, value)| wanted.next_if_eq(&i).map(|_| value))
                 .collect();
             Ok((key, row))
-        })))
+        });
+        Ok(self.finish_if_idle(Box::new(rows)))
     }
 }
 
@@ -147,7 +148,7 @@ impl Index for VaraqStorage<'_> {
         cmp_value: Option<(&IndexOperator, Value)>,
     ) -> Result<RowIter<'a>> {
         let rows = self.scan_index(table_name, index_name, asc, cmp_value)?;
-        Ok(Box::new(rows.map(|row| row.map_err(Into::into))))
+        Ok(self.finish_if_idle(Box::new(rows.map(|row| row.map_err(Into::into)))))
     }
 }
 

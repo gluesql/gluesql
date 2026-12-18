@@ -6,7 +6,7 @@ use {
         prelude::{Glue, Payload, Value},
     },
     gluesql_varaq_storage::{Database, Isolation, Options, StorageError, VaraqStorage},
-    std::time::Duration,
+    std::{thread, time::Duration},
 };
 
 const SERIALIZABLE: Isolation = Isolation::Serializable {
@@ -165,6 +165,48 @@ fn begin_immediate_takes_the_lock_before_its_snapshot() {
 }
 
 #[test]
+fn a_transaction_that_wrote_nothing_leaves_other_snapshots_current() {
+    let database = database(SERIALIZABLE);
+    let (mut a, mut b) = (database.glue().unwrap(), database.glue().unwrap());
+    a.execute("CREATE TABLE item (id INTEGER PRIMARY KEY)")
+        .unwrap();
+
+    a.execute("BEGIN").unwrap();
+    select(&mut a, "SELECT id FROM item");
+    b.storage.begin_immediate().unwrap();
+    b.execute("COMMIT").unwrap();
+    a.execute("INSERT INTO item VALUES (1); COMMIT;").unwrap();
+}
+
+#[test]
+fn a_busy_timeout_too_long_for_the_clock_waits_without_a_deadline() {
+    let database = database(Isolation::Serializable {
+        busy_timeout: Duration::MAX,
+    });
+    let (mut a, mut b) = (database.glue().unwrap(), database.glue().unwrap());
+    a.execute("CREATE TABLE item (id INTEGER PRIMARY KEY)")
+        .unwrap();
+
+    // b waits for the lock with no deadline, and takes it when a commits.
+    a.storage.begin_immediate().unwrap();
+    thread::scope(|scope| {
+        let waiter = scope.spawn(move || {
+            b.storage.begin_immediate()?;
+            b.execute("INSERT INTO item VALUES (2); COMMIT;")
+                .map_err(StorageError::Glue)?;
+            Ok::<_, StorageError>(())
+        });
+        thread::sleep(Duration::from_millis(50));
+        a.execute("INSERT INTO item VALUES (1); COMMIT;").unwrap();
+        assert!(waiter.join().unwrap().is_ok());
+    });
+    assert_eq!(
+        select(&mut a, "SELECT id FROM item"),
+        vec![vec![Value::I64(1)], vec![Value::I64(2)]]
+    );
+}
+
+#[test]
 fn snapshot_isolation_refuses_the_second_writer_of_a_key() {
     let database = database(Isolation::Snapshot);
     let (mut a, mut b) = (database.glue().unwrap(), database.glue().unwrap());
@@ -206,6 +248,75 @@ fn snapshot_isolation_allows_write_skew_on_a_unique_column() {
     assert_eq!(
         select(&mut a, "SELECT COUNT(*) FROM person"),
         vec![vec![Value::I64(2)]]
+    );
+}
+
+#[test]
+fn under_snapshot_isolation_a_writer_older_than_a_new_index_cannot_commit() {
+    let database = database(Isolation::Snapshot);
+    let (mut a, mut b) = (database.glue().unwrap(), database.glue().unwrap());
+    a.execute("CREATE TABLE item (id INTEGER PRIMARY KEY, n INTEGER)")
+        .unwrap();
+    a.execute("INSERT INTO item VALUES (1, 10)").unwrap();
+
+    // b's snapshot predates the index, so the index could never hold b's row.
+    b.execute("BEGIN").unwrap();
+    select(&mut b, "SELECT id FROM item");
+    a.execute("CREATE INDEX item_n ON item (n)").unwrap();
+    assert_eq!(
+        b.execute("INSERT INTO item VALUES (2, 20)"),
+        Err(storage_error(&StorageError::WriteConflict))
+    );
+    b.execute("ROLLBACK").unwrap();
+
+    b.execute("INSERT INTO item VALUES (2, 20)").unwrap();
+    assert_eq!(
+        select(&mut a, "SELECT id FROM item WHERE n = 20"),
+        vec![vec![Value::I64(2)]]
+    );
+}
+
+#[test]
+fn under_snapshot_isolation_a_schema_change_conflicts_with_an_open_writer() {
+    let database = database(Isolation::Snapshot);
+    let (mut a, mut b) = (database.glue().unwrap(), database.glue().unwrap());
+    a.execute("CREATE TABLE item (id INTEGER PRIMARY KEY, n INTEGER)")
+        .unwrap();
+
+    b.execute("BEGIN; INSERT INTO item VALUES (1, 10);")
+        .unwrap();
+    assert_eq!(
+        a.execute("CREATE INDEX item_n ON item (n)"),
+        Err(storage_error(&StorageError::WriteConflict))
+    );
+    b.execute("COMMIT").unwrap();
+
+    a.execute("CREATE INDEX item_n ON item (n)").unwrap();
+    assert_eq!(
+        select(&mut a, "SELECT id FROM item WHERE n = 10"),
+        vec![vec![Value::I64(1)]]
+    );
+}
+
+#[test]
+fn under_snapshot_isolation_a_writer_older_than_a_dropped_column_cannot_commit() {
+    let database = database(Isolation::Snapshot);
+    let (mut a, mut b) = (database.glue().unwrap(), database.glue().unwrap());
+    a.execute("CREATE TABLE item (id INTEGER PRIMARY KEY, gone TEXT, kept TEXT)")
+        .unwrap();
+
+    // b would write a row laid out for three columns into a table that has two.
+    b.execute("BEGIN").unwrap();
+    select(&mut b, "SELECT id FROM item");
+    a.execute("ALTER TABLE item DROP COLUMN gone").unwrap();
+    assert_eq!(
+        b.execute("INSERT INTO item VALUES (1, 'gone', 'kept')"),
+        Err(storage_error(&StorageError::WriteConflict))
+    );
+    b.execute("ROLLBACK").unwrap();
+    assert_eq!(
+        select(&mut a, "SELECT * FROM item"),
+        Vec::<Vec<Value>>::new()
     );
 }
 
