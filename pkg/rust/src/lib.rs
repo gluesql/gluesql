@@ -29,6 +29,9 @@ pub use gluesql_sqlite_storage;
 #[cfg(feature = "gluesql-slatedb-storage")]
 pub use gluesql_slatedb_storage;
 
+#[cfg(feature = "gluesql-varaq-storage")]
+pub use gluesql_varaq_storage;
+
 #[cfg(feature = "gluesql-json-storage")]
 pub use gluesql_json_storage;
 
@@ -70,6 +73,9 @@ pub mod prelude {
 
     #[cfg(feature = "gluesql-slatedb-storage")]
     pub use gluesql_slatedb_storage::SlatedbStorage;
+
+    #[cfg(feature = "gluesql-varaq-storage")]
+    pub use gluesql_varaq_storage::VaraqStorage;
 
     #[cfg(feature = "gluesql-json-storage")]
     pub use gluesql_json_storage::JsonStorage;
