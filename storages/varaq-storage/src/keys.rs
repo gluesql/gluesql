@@ -13,10 +13,19 @@
 //! table rewrites one entry. Ids are never reused, so rows left by a dropped table can never be
 //! read as another table's.
 //!
-//! Row keys are `GlueSQL`'s `Key::to_cmp_be_bytes`, whose byte order is SQL order. They are the last
-//! part of a row key, so they need no delimiter. An indexed value is followed by the row key, so
+//! Row keys and indexed values are encoded by [`key_bytes`], whose byte order is SQL order. A row
+//! key is the last part of a row's key, so it needs no delimiter. An indexed value is followed by the row key, so
 //! it is escaped to be self-delimiting while keeping its order: a zero byte is written as
 //! `00 FF` and the value ends with `00 00`.
+
+use {
+    crate::core::Result,
+    gluesql_core::data::{Key, Value},
+    rust_decimal::Decimal,
+};
+
+/// The most digits a `Decimal` has after the point.
+const DECIMAL_MAX_SCALE: u32 = 28;
 
 const META: u8 = 0x00;
 const SCHEMA: u8 = 0x01;
@@ -119,6 +128,45 @@ pub(crate) fn index_entry(index: &[u8], value: &[u8], row_key: &[u8]) -> Vec<u8>
     key
 }
 
+/// A row key's bytes, or an indexed value's, ordered as SQL orders them.
+///
+/// They are `GlueSQL`'s `Key::to_cmp_be_bytes`, except for a `DECIMAL`. There, `GlueSQL` writes the
+/// fraction's digits without their scale, so `1.01` and `1.1` encode alike, `0.25` sorts after
+/// `0.5`, and `-0.5` before `-1.5` (`GlueSQL` 0.21.0). [`decimal_bytes`] encodes the value instead.
+pub(crate) fn key_bytes(key: &Key) -> Result<Vec<u8>> {
+    match key {
+        Key::Decimal(value) => Ok(decimal_bytes(*value)),
+        key => Ok(key.to_cmp_be_bytes()?),
+    }
+}
+
+/// [`key_bytes`] of the key `value` converts to.
+pub(crate) fn value_bytes(value: &Value) -> Result<Vec<u8>> {
+    key_bytes(&Key::try_from(value)?)
+}
+
+/// `00` (`GlueSQL`'s tag for a value, which sorts before `NULL`'s `01`), the sign, then the
+/// magnitude's integer part and its fraction in units of 10^-28, the finest scale a `Decimal`
+/// has, so that equal values encode alike whatever their scale. A negative value inverts its
+/// magnitude, so that a larger magnitude sorts first. Zero counts as positive, whatever its sign.
+fn decimal_bytes(value: Decimal) -> Vec<u8> {
+    let negative = value.is_sign_negative() && !value.is_zero();
+    let magnitude = value.abs();
+    let integer = magnitude.trunc();
+    let integer = integer.mantissa() / 10_i128.pow(integer.scale());
+    let fraction = magnitude.fract();
+    let fraction = fraction.mantissa() * 10_i128.pow(DECIMAL_MAX_SCALE - fraction.scale());
+    let [integer, fraction] = [integer, fraction].map(|part| {
+        let part = part.unsigned_abs();
+        if negative { !part } else { part }.to_be_bytes()
+    });
+    [0, u8::from(!negative)]
+        .into_iter()
+        .chain(integer)
+        .chain(fraction)
+        .collect()
+}
+
 /// The first key after every key that starts with `prefix`, or `None` if there is none.
 pub(crate) fn after_prefix(prefix: &[u8]) -> Option<Vec<u8>> {
     let mut end = prefix.to_vec();
@@ -188,5 +236,64 @@ mod tests {
         assert_eq!(after_prefix(&[1, 2]), Some(vec![1, 3]));
         assert_eq!(after_prefix(&[1, 0xFF]), Some(vec![2]));
         assert_eq!(after_prefix(&[0xFF]), None);
+    }
+
+    fn decimal(text: &str) -> Vec<u8> {
+        key_bytes(&Key::Decimal(text.parse().unwrap())).unwrap()
+    }
+
+    #[test]
+    fn decimals_sort_by_value() {
+        let ascending = [
+            "-79228162514264337593543950335",
+            "-3000",
+            "-1.5",
+            "-1",
+            "-0.5",
+            "-0.25",
+            "0",
+            "0.0000000000000000000000000001",
+            "0.25",
+            "0.5",
+            "1",
+            "1.01",
+            "1.1",
+            "3000",
+            "79228162514264337593543950335",
+        ];
+        for pair in ascending.windows(2) {
+            assert!(
+                decimal(pair[0]) < decimal(pair[1]),
+                "{} then {}",
+                pair[0],
+                pair[1]
+            );
+        }
+        assert!(decimal(ascending[ascending.len() - 1]) < key_bytes(&Key::None).unwrap());
+    }
+
+    #[test]
+    fn equal_decimals_encode_alike() {
+        for (a, b) in [
+            ("0.5", "0.50"),
+            ("1.1", "1.10"),
+            ("-0", "0"),
+            ("-0.00", "0"),
+            ("2", "2.000"),
+        ] {
+            assert_eq!(decimal(a), decimal(b), "{a} and {b}");
+        }
+    }
+
+    #[test]
+    fn other_keys_keep_gluesql_bytes() {
+        for key in [
+            Key::I32(-5),
+            Key::Str("a".to_owned()),
+            Key::Bool(true),
+            Key::None,
+        ] {
+            assert_eq!(key_bytes(&key).unwrap(), key.to_cmp_be_bytes().unwrap());
+        }
     }
 }

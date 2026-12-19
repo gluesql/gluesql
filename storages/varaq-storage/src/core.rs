@@ -266,7 +266,7 @@ impl<'db> VaraqStorage<'db> {
     }
 
     pub(crate) fn fetch_row(&self, table: u32, key: &Key) -> Result<Option<Row>> {
-        let key = keys::row(table, &key.to_cmp_be_bytes()?);
+        let key = keys::row(table, &keys::key_bytes(key)?);
         self.reader()?
             .tx()
             .get(&key)?

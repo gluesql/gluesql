@@ -1734,6 +1734,7 @@ dependencies = [
  "bincode",
  "gluesql-core",
  "gluesql-test-suite",
+ "rust_decimal",
  "thiserror 2.0.3",
  "uuid",
  "varaq",

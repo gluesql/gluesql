@@ -189,7 +189,7 @@ mod tests {
         storage
             .writer()
             .unwrap()
-            .insert(&keys::row(table, &key.to_cmp_be_bytes().unwrap()), &row)
+            .insert(&keys::row(table, &keys::key_bytes(&key).unwrap()), &row)
             .unwrap();
 
         assert!(matches!(
