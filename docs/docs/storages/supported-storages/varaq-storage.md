@@ -88,7 +88,7 @@ are read from the data file when they are needed.
 | `checkpointer` | `Background` | Who writes changed pages back to the data file. See [Checkpointing](#checkpointing). |
 
 A larger log ring lets more be written between write-backs. It must hold the
-largest single write: Varaq 0.3.0 refuses a ring smaller than 205,563 bytes.
+largest single write: Varaq 0.4.0 refuses a ring smaller than 205,563 bytes.
 
 ### Settings fixed when a store is created
 
@@ -202,8 +202,14 @@ log written since the last write-back.
 - The directory holds Varaq's `catalog`, `log`, `data` and `versions` files
   next to the `lock` file. Leave them together, and copy them only while no
   `Database` has the store open.
-- Varaq scans keys in ascending order only. A descending index scan reads its
-  whole range first, then returns it in reverse.
+- A descending index scan reads its whole range first, then returns it in
+  reverse.
+- Varaq stores keys of at most 955 bytes. A row's key is its primary key plus
+  6 bytes for a `TEXT` key, and an index entry's key also holds the index name
+  and the row's key. So a `TEXT` primary key longer than about 949 bytes, or an
+  indexed value somewhat shorter, is refused with an error such as `a key of
+  1006 bytes is longer than the 955 a tree stores`. The statement fails and
+  the store stays usable.
 - The store records a format version. A store written in another format is
   refused with `UnsupportedFormatVersion`.
 - WebAssembly support has not been validated.
