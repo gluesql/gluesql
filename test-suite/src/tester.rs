@@ -4,6 +4,7 @@ use {
         plan::{
             AggregationInputPlan, AggregationPlan, ExprPlan, HavingPlan, ProjectInputPlan,
             ProjectPlan, QueryPlan, SourcePlan, StatementPlan, StatementPlanKind, TableAccessPlan,
+            WindowInputPlan, WindowPlan,
         },
         prelude::{Glue, Payload, Result},
         store::{GStore, GStoreMut, Planner},
@@ -80,12 +81,17 @@ fn find_indexes(statement: &StatementPlan) -> Vec<&TableAccessPlan> {
                         ..
                     },
                 ..
+            })
+            | ProjectInputPlan::Window(WindowPlan {
+                input: WindowInputPlan::Filter(filter),
+                ..
             }) => Some(filter),
             ProjectInputPlan::Source(_)
             | ProjectInputPlan::InnerJoin(_)
             | ProjectInputPlan::LeftOuterJoin(_)
             | ProjectInputPlan::Aggregation(_)
-            | ProjectInputPlan::Having(_) => None,
+            | ProjectInputPlan::Having(_)
+            | ProjectInputPlan::Window(_) => None,
         };
         let filter_indexes = filter
             .map(|filter| find_expr_indexes(&filter.expr))

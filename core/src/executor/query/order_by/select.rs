@@ -138,6 +138,7 @@ where
                         stmt_context,
                         filter_context.as_ref(),
                         aggregated.as_ref(),
+                        None,
                         expr,
                     )?
                     .try_into(),

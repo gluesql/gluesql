@@ -48,7 +48,9 @@ fn values_rows<'a, T: GStore>(
     let rows = values_list.iter().map(move |exprs| {
         exprs
             .iter()
-            .map(|expr| evaluate(storage, stmt_context, None, None, expr).and_then(Value::try_from))
+            .map(|expr| {
+                evaluate(storage, stmt_context, None, None, None, expr).and_then(Value::try_from)
+            })
             .collect::<Result<Vec<_>>>()
     });
 

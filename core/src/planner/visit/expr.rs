@@ -1,11 +1,12 @@
 mod aggregate;
 mod function;
+mod window;
 
-pub(super) use aggregate::walk_aggregate;
+pub(super) use {aggregate::walk_aggregate, window::walk_window};
 
 use {
     super::Visitor,
-    crate::plan::{ExprPlan, QueryPlan},
+    crate::plan::{ExprPlan, QueryPlan, WindowExprPlan},
     function::walk_function,
 };
 
@@ -60,6 +61,9 @@ pub fn walk_expr<V: Visitor + ?Sized>(visitor: &mut V, expr: &ExprPlan) -> Resul
         }
         ExprPlan::Aggregate(aggr) => {
             walk_aggregate(visitor, aggr)?;
+        }
+        ExprPlan::Window(window) => {
+            walk_window(visitor, window)?;
         }
         ExprPlan::Case {
             operand,
@@ -118,6 +122,14 @@ where
     F: FnMut(&ExprPlan) -> Result<(), E>,
 {
     Visitor::visit_expr(&mut ExprVisitor { callback: f }, expr)
+}
+
+// Visits the expressions owned by a window, not the window expression itself.
+pub fn try_visit_window<F, E>(window: &WindowExprPlan, f: &mut F) -> Result<(), E>
+where
+    F: FnMut(&ExprPlan) -> Result<(), E>,
+{
+    walk_window(&mut ExprVisitor { callback: f }, window)
 }
 
 #[cfg(test)]

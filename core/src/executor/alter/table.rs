@@ -83,9 +83,10 @@ pub fn create_table<T: GStore + GStoreMut>(
                                 continue;
                             }
 
-                            column_types[i] = evaluate(storage, stmt_context, None, None, expr)
-                                .and_then(Value::try_from)
-                                .map(|value| value.get_type())?;
+                            column_types[i] =
+                                evaluate(storage, stmt_context, None, None, None, expr)
+                                    .and_then(Value::try_from)
+                                    .map(|value| value.get_type())?;
                         }
 
                         if column_types.iter().all(Option::is_some) {

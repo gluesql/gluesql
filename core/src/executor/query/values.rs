@@ -54,7 +54,7 @@ pub(super) fn materialize<'a, T: GStore>(
         let mut values = Vec::with_capacity(exprs.len());
 
         for (expr, column_type) in exprs.iter().zip(column_types.iter_mut()) {
-            let evaluated = evaluate(storage, stmt_context, context, None, expr)?;
+            let evaluated = evaluate(storage, stmt_context, context, None, None, expr)?;
 
             let value = if let Some(data_type) = column_type.as_ref() {
                 evaluated.try_into_value(data_type, true)?

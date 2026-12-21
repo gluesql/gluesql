@@ -13,7 +13,7 @@ use {
             LimitInputPlan, LimitPlan, NestedLoopJoinInputPlan, NestedLoopJoinPlan,
             OffsetInputPlan, OffsetPlan, ProjectInputPlan, ProjectPlan, QueryPlan, SchemaMap,
             SchemaMapPlan, SchemaPlan, SourcePlan, StatementPlan, StatementPlanKind,
-            TableAccessPlan,
+            TableAccessPlan, WindowInputPlan,
         },
         result::Result,
     },
@@ -168,6 +168,10 @@ impl<'a> PrimaryKeyPlanner<'a> {
                     self.aggregation_input(outer_context.map(Rc::clone), having.input.input);
                 ProjectInputPlan::Having(having)
             }
+            ProjectInputPlan::Window(mut window) => {
+                window.input = self.window_input(outer_context.map(Rc::clone), window.input);
+                ProjectInputPlan::Window(window)
+            }
         };
 
         project
@@ -213,6 +217,35 @@ impl<'a> PrimaryKeyPlanner<'a> {
                         FilterInputPlan::InnerJoin(join) => AggregationInputPlan::InnerJoin(join),
                         FilterInputPlan::LeftOuterJoin(join) => {
                             AggregationInputPlan::LeftOuterJoin(join)
+                        }
+                    },
+                }
+            }
+        }
+    }
+
+    fn window_input(
+        &self,
+        outer_context: Option<Rc<Context<'a>>>,
+        input: WindowInputPlan,
+    ) -> WindowInputPlan {
+        match input {
+            WindowInputPlan::Source(relation) => WindowInputPlan::Source(relation),
+            WindowInputPlan::InnerJoin(join) => {
+                WindowInputPlan::InnerJoin(Box::new(self.inner_join(outer_context.as_ref(), *join)))
+            }
+            WindowInputPlan::LeftOuterJoin(join) => WindowInputPlan::LeftOuterJoin(Box::new(
+                self.left_outer_join(outer_context.as_ref(), *join),
+            )),
+            WindowInputPlan::Filter(filter) => {
+                let (input, expr) = self.filter(outer_context, filter);
+                match expr {
+                    Some(expr) => WindowInputPlan::Filter(FilterPlan { input, expr }),
+                    None => match input {
+                        FilterInputPlan::Source(relation) => WindowInputPlan::Source(relation),
+                        FilterInputPlan::InnerJoin(join) => WindowInputPlan::InnerJoin(join),
+                        FilterInputPlan::LeftOuterJoin(join) => {
+                            WindowInputPlan::LeftOuterJoin(join)
                         }
                     },
                 }
@@ -534,7 +567,7 @@ mod tests {
                 NativeSourcePlan, ProjectInputPlan, QueryPlan, SourcePlan, StatementPlan,
                 StatementPlanKind, TableAccessPlan, TableAliasPlan, TableSourcePlan,
             },
-            planner::{PlannerError, plan_schema_map},
+            planner::{PlannerError, plan_schema_map, plan_window},
             query_builder::{Build, col, exists, primary_key, subquery, table},
             translate::{NO_PARAMS, translate, translate_expr},
         },
@@ -553,7 +586,8 @@ mod tests {
                 | ProjectInputPlan::LeftOuterJoin(_) => Some(project.input.base_source()),
                 ProjectInputPlan::Filter(_)
                 | ProjectInputPlan::Aggregation(_)
-                | ProjectInputPlan::Having(_) => None,
+                | ProjectInputPlan::Having(_)
+                | ProjectInputPlan::Window(_) => None,
             },
             _ => None,
         }
@@ -587,6 +621,72 @@ mod tests {
         let actual = plan_primary_key(input);
         let expected = Err(PlannerError::UnplannedSchemaMap.into());
         assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn window_input() {
+        let storage = run("
+            CREATE TABLE Player (
+                id INTEGER PRIMARY KEY,
+                name TEXT
+            );
+            CREATE TABLE Badge (title TEXT);
+        ");
+        let window = "ROW_NUMBER() OVER ()";
+        let test = |sql: &str, builder: &dyn Fn() -> crate::result::Result<StatementPlan>| {
+            let statement = plan_schema_map(&storage, statement(sql)).unwrap();
+            let actual = plan_primary_key(plan_window(statement).unwrap()).unwrap();
+            let expected = plan_window(builder().unwrap()).unwrap();
+
+            assert_eq!(actual.kind, expected.kind, "{sql}");
+        };
+
+        let sql = "SELECT ROW_NUMBER() OVER () FROM Player WHERE id = 1";
+        test(sql, &|| {
+            table("Player")
+                .index_by(primary_key().eq("1"))
+                .select()
+                .project(window)
+                .build()
+        });
+
+        let sql = "SELECT ROW_NUMBER() OVER () FROM Player WHERE id = 1 AND True";
+        test(sql, &|| {
+            table("Player")
+                .index_by(primary_key().eq("1"))
+                .select()
+                .filter("True")
+                .project(window)
+                .build()
+        });
+
+        let sql = "
+            SELECT ROW_NUMBER() OVER ()
+            FROM Player
+            JOIN Badge ON Badge.title = Player.name
+        ";
+        test(sql, &|| {
+            table("Player")
+                .select()
+                .join("Badge")
+                .on("Badge.title = Player.name")
+                .project(window)
+                .build()
+        });
+
+        let sql = "
+            SELECT ROW_NUMBER() OVER ()
+            FROM Player
+            LEFT JOIN Badge ON Badge.title = Player.name
+        ";
+        test(sql, &|| {
+            table("Player")
+                .select()
+                .left_join("Badge")
+                .on("Badge.title = Player.name")
+                .project(window)
+                .build()
+        });
     }
 
     #[test]

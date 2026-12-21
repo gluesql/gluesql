@@ -71,6 +71,7 @@ pub(super) fn execute<'a, T: GStore>(
             stmt_context,
             evaluation_context.as_ref(),
             None,
+            None,
             input_key,
         )
         .and_then(|evaluated| Key::try_from(evaluated).map(|key| rows_map.get(&key).cloned()));
@@ -107,7 +108,7 @@ fn build_rows<'a, T: GStore>(
             filter_context.map(Rc::clone),
         ));
         let key: Key =
-            evaluate(storage, stmt_context, Some(&context), None, right_key)?.try_into()?;
+            evaluate(storage, stmt_context, Some(&context), None, None, right_key)?.try_into()?;
         if matches!(key, Key::None) {
             continue;
         }

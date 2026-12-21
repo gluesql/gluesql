@@ -1,11 +1,12 @@
 mod aggregate;
 mod function;
+mod window;
 
-pub(super) use aggregate::walk_aggregate_mut;
+pub(super) use {aggregate::walk_aggregate_mut, window::walk_window_mut};
 
 use {
     super::VisitorMut,
-    crate::plan::{ExprPlan, QueryPlan},
+    crate::plan::{ExprPlan, QueryPlan, WindowExprPlan},
     function::walk_function_mut,
     std::convert::Infallible,
 };
@@ -64,6 +65,9 @@ pub fn walk_expr_mut<V: VisitorMut + ?Sized>(
         }
         ExprPlan::Aggregate(aggr) => {
             walk_aggregate_mut(visitor, aggr)?;
+        }
+        ExprPlan::Window(window) => {
+            walk_window_mut(visitor, window)?;
         }
         ExprPlan::Case {
             operand,
@@ -125,6 +129,26 @@ where
         f(expr);
         Ok::<(), Infallible>(())
     });
+    match result {
+        Ok(()) => {}
+        Err(never) => match never {},
+    }
+}
+
+// Visits the expressions owned by a window, not the window expression itself.
+pub fn visit_mut_window<F>(window: &mut WindowExprPlan, f: &mut F)
+where
+    F: FnMut(&mut ExprPlan),
+{
+    let result = walk_window_mut(
+        &mut ExprVisitor {
+            callback: &mut |expr: &mut ExprPlan| {
+                f(expr);
+                Ok::<(), Infallible>(())
+            },
+        },
+        window,
+    );
     match result {
         Ok(()) => {}
         Err(never) => match never {},

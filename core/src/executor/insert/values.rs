@@ -80,6 +80,7 @@ fn sort<T: GStore>(
                     stmt_context,
                     Some(&Rc::new(row.as_context())),
                     None,
+                    None,
                     expr,
                 )
                 .and_then(Value::try_from)
@@ -172,7 +173,7 @@ fn evaluate_count<T: GStore>(
     stmt_context: StatementContext<'_>,
     expr: &ExprPlan,
 ) -> Result<usize> {
-    let evaluated = evaluate(storage, stmt_context, None, None, expr)?;
+    let evaluated = evaluate(storage, stmt_context, None, None, None, expr)?;
     let size: usize = Value::try_from(evaluated)?.try_into()?;
 
     Ok(size)

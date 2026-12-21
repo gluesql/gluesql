@@ -18,7 +18,8 @@ use {
             CountArgExpr, DataType, DateTimeField, Dictionary, Expr, ForeignKey, Function, Join,
             JoinConstraint, JoinOperator, Literal, OrderByExpr, Projection, Query,
             ReferentialAction, Select, SelectItem, SetExpr, TableAlias, TableFactor,
-            TableWithJoins, TrimWhereField, UnaryOperator, Values,
+            TableWithJoins, TrimWhereField, UnaryOperator, Values, Window, WindowFunction,
+            WindowSpec,
         },
         chrono::{NaiveDate, NaiveDateTime, NaiveTime},
         data::{Interval, Key, Point, Schema, SchemaIndex, SchemaIndexOrd, Value},
@@ -175,6 +176,7 @@ enum_layout! {
         Array {
             elem: Vec<Expr>,
         },
+        Window(value: Box<Window>),
     }
 }
 
@@ -410,6 +412,39 @@ enum_layout! {
         Avg(value: Expr),
         Variance(value: Expr),
         Stdev(value: Expr),
+    }
+}
+
+struct_layout! {
+    window_layout: Window {
+        func: WindowFunction,
+        over: WindowSpec,
+    }
+}
+
+enum_layout! {
+    window_function_layout: WindowFunction {
+        RowNumber,
+        Rank,
+        DenseRank,
+        Lag {
+            expr: Expr,
+            offset: Expr,
+            default: Option<Expr>,
+        },
+        Lead {
+            expr: Expr,
+            offset: Expr,
+            default: Option<Expr>,
+        },
+        Aggregate(value: Aggregate),
+    }
+}
+
+struct_layout! {
+    window_spec_layout: WindowSpec {
+        partition_by: Vec<Expr>,
+        order_by: Vec<OrderByExpr>,
     }
 }
 

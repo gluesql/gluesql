@@ -81,6 +81,7 @@ pub(super) fn execute<'a, T: GStore>(
                 stmt_context,
                 evaluation_context.as_ref(),
                 None,
+                None,
                 expr,
             )?;
             let column_def = schema
@@ -107,7 +108,8 @@ pub(super) fn execute<'a, T: GStore>(
         } => prepare_source(source, move |_| {
             let predicate = match predicate {
                 Some(predicate) => {
-                    let evaluated = evaluate(storage, stmt_context, None, None, &predicate.expr)?;
+                    let evaluated =
+                        evaluate(storage, stmt_context, None, None, None, &predicate.expr)?;
 
                     Some((&predicate.operator, evaluated.try_into()?))
                 }

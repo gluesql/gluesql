@@ -3,7 +3,7 @@ mod query;
 mod source;
 
 pub use {
-    expr::{visit_mut_expr, walk_expr_mut},
+    expr::{visit_mut_expr, visit_mut_window, walk_expr_mut},
     query::walk_query_mut,
     source::walk_source_mut,
 };

@@ -98,6 +98,7 @@ impl<'a, T: GStore> Update<'a, T> {
                 self.stmt_context,
                 context.as_ref(),
                 None,
+                None,
                 value_expr,
             )?;
             let value = match self.column_defs {

@@ -1,5 +1,5 @@
 use {
-    super::{DataType, DateTimeField, Expr, literal::TrimWhereField},
+    super::{DataType, DateTimeField, Expr, OrderByExpr, literal::TrimWhereField},
     crate::ast::ToSql,
     serde::{Deserialize, Serialize},
     strum_macros::Display,
@@ -604,13 +604,107 @@ impl ToSql for CountArgExpr {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum WindowFunction {
+    RowNumber,
+    Rank,
+    DenseRank,
+    Lag {
+        expr: Expr,
+        offset: Expr,
+        default: Option<Expr>,
+    },
+    Lead {
+        expr: Expr,
+        offset: Expr,
+        default: Option<Expr>,
+    },
+    Aggregate(Aggregate),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct WindowSpec {
+    pub partition_by: Vec<Expr>,
+    pub order_by: Vec<OrderByExpr>,
+}
+
+impl ToSql for WindowFunction {
+    fn to_sql(&self) -> String {
+        match self {
+            WindowFunction::RowNumber => "ROW_NUMBER()".to_owned(),
+            WindowFunction::Rank => "RANK()".to_owned(),
+            WindowFunction::DenseRank => "DENSE_RANK()".to_owned(),
+            WindowFunction::Lag {
+                expr,
+                offset,
+                default,
+            } => window_offset_to_sql("LAG", expr, offset, default.as_ref()),
+            WindowFunction::Lead {
+                expr,
+                offset,
+                default,
+            } => window_offset_to_sql("LEAD", expr, offset, default.as_ref()),
+            WindowFunction::Aggregate(aggregate) => aggregate.to_sql(),
+        }
+    }
+}
+
+fn window_offset_to_sql(name: &str, expr: &Expr, offset: &Expr, default: Option<&Expr>) -> String {
+    match default {
+        Some(default) => format!(
+            "{name}({}, {}, {})",
+            expr.to_sql(),
+            offset.to_sql(),
+            default.to_sql()
+        ),
+        None => format!("{name}({}, {})", expr.to_sql(), offset.to_sql()),
+    }
+}
+
+impl ToSql for WindowSpec {
+    fn to_sql(&self) -> String {
+        let WindowSpec {
+            partition_by,
+            order_by,
+        } = self;
+
+        let partition_by = if partition_by.is_empty() {
+            String::new()
+        } else {
+            let exprs = partition_by
+                .iter()
+                .map(ToSql::to_sql)
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("PARTITION BY {exprs}")
+        };
+
+        let order_by = if order_by.is_empty() {
+            String::new()
+        } else {
+            let exprs = order_by
+                .iter()
+                .map(ToSql::to_sql)
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("ORDER BY {exprs}")
+        };
+
+        [partition_by, order_by]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use {
         crate::{
             ast::{
-                Aggregate, CountArgExpr, DataType, DateTimeField, Expr, Function, Literal, ToSql,
-                TrimWhereField,
+                Aggregate, CountArgExpr, DataType, DateTimeField, Expr, Function, Literal,
+                OrderByExpr, ToSql, TrimWhereField, Window, WindowFunction, WindowSpec,
             },
             data::Value,
         },
@@ -1481,6 +1575,83 @@ mod tests {
                 "list".to_owned()
             ))))
             .to_sql(),
+        );
+    }
+
+    #[test]
+    fn to_sql_window() {
+        let id = || Expr::Identifier("id".to_owned());
+        let number = |n: &str| Expr::Literal(Literal::Number(BigDecimal::from_str(n).unwrap()));
+        let window = |func: WindowFunction, partition_by: Vec<Expr>, order_by: Vec<OrderByExpr>| {
+            Expr::Window(Box::new(Window {
+                func,
+                over: WindowSpec {
+                    partition_by,
+                    order_by,
+                },
+            }))
+            .to_sql()
+        };
+
+        assert_eq!(
+            "ROW_NUMBER() OVER ()",
+            window(WindowFunction::RowNumber, Vec::new(), Vec::new())
+        );
+        assert_eq!(
+            r#"RANK() OVER (PARTITION BY "id")"#,
+            window(WindowFunction::Rank, vec![id()], Vec::new())
+        );
+        assert_eq!(
+            r#"DENSE_RANK() OVER (PARTITION BY "id", 1 ORDER BY "id" DESC, "id")"#,
+            window(
+                WindowFunction::DenseRank,
+                vec![id(), number("1")],
+                vec![
+                    OrderByExpr {
+                        expr: id(),
+                        asc: Some(false)
+                    },
+                    OrderByExpr {
+                        expr: id(),
+                        asc: None
+                    },
+                ]
+            )
+        );
+        assert_eq!(
+            r#"LAG("id", 1) OVER (ORDER BY "id" ASC)"#,
+            window(
+                WindowFunction::Lag {
+                    expr: id(),
+                    offset: number("1"),
+                    default: None
+                },
+                Vec::new(),
+                vec![OrderByExpr {
+                    expr: id(),
+                    asc: Some(true)
+                }]
+            )
+        );
+        assert_eq!(
+            r#"LEAD("id", 2, 0) OVER ()"#,
+            window(
+                WindowFunction::Lead {
+                    expr: id(),
+                    offset: number("2"),
+                    default: Some(number("0"))
+                },
+                Vec::new(),
+                Vec::new()
+            )
+        );
+        assert_eq!(
+            r#"SUM("id") OVER (PARTITION BY "id")"#,
+            window(
+                WindowFunction::Aggregate(Aggregate::sum(id(), false)),
+                vec![id()],
+                Vec::new()
+            )
         );
     }
 

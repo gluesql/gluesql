@@ -10,6 +10,7 @@ mod project;
 mod select_order_by;
 mod source;
 mod values;
+mod window;
 
 pub use {
     aggregation::{AggregationInputPlan, AggregationPlan},
@@ -32,6 +33,7 @@ pub use {
         TableSourcePlan,
     },
     values::{ValuesOrderByPlan, ValuesPlan},
+    window::{WindowInputPlan, WindowPlan},
 };
 
 use {

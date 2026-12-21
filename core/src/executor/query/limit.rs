@@ -64,7 +64,7 @@ fn evaluate_count<T: GStore>(
     context: Option<&Rc<RowContext<'_>>>,
     expr: &ExprPlan,
 ) -> Result<usize> {
-    let evaluated = evaluate(storage, stmt_context, context, None, expr)?;
+    let evaluated = evaluate(storage, stmt_context, context, None, None, expr)?;
     let size: usize = Value::try_from(evaluated)?.try_into()?;
 
     Ok(size)

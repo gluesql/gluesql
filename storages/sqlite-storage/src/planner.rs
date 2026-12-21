@@ -12,8 +12,8 @@ use {
         plan::{SchemaMapPlan, StatementPlan, StatementPlanKind},
         planner::{
             plan_aggregate, plan_create_table_columns, plan_custom_function_calls, plan_hash_join,
-            plan_primary_key, plan_scan_columns, plan_schema_map, plan_schemaless, validate,
-            validate_create_function, validate_insert,
+            plan_primary_key, plan_scan_columns, plan_schema_map, plan_schemaless, plan_window,
+            validate, validate_create_function, validate_insert,
         },
         store::Planner,
     },
@@ -44,6 +44,7 @@ impl Planner for SqliteStorage {
             plan_native_scan(query, schemas);
         }
 
+        let statement = plan_window(statement)?;
         let statement = plan_aggregate(statement);
 
         validate_create_function(&statement)?;

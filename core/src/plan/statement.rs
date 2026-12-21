@@ -11,7 +11,8 @@ pub use {
         OperateFunctionArgPlan,
     },
     expr::{
-        AggregateExprPlan, AggregateFunctionPlan, CountArgExprPlan, ExprPlan, plan_scalar_expr,
+        AggregateExprPlan, AggregateFunctionPlan, CountArgExprPlan, ExprPlan, WindowExprPlan,
+        WindowFunctionPlan, WindowSpecPlan, plan_scalar_expr,
     },
     function::{CustomFunctionPlan, FunctionPlan},
     projection::{ProjectionPlan, SelectItemPlan},
@@ -23,7 +24,8 @@ pub use {
         LimitInputPlan, LimitPlan, NativeColumnPlan, NativeSourcePlan, NestedLoopJoinInputPlan,
         NestedLoopJoinPlan, OffsetInputPlan, OffsetPlan, OrderByExprPlan, ProjectInputPlan,
         ProjectPlan, QueryPlan, SelectOrderByPlan, SeriesSourcePlan, SourcePlan, TableAccessPlan,
-        TableAliasPlan, TableSourcePlan, ValuesOrderByPlan, ValuesPlan,
+        TableAliasPlan, TableSourcePlan, ValuesOrderByPlan, ValuesPlan, WindowInputPlan,
+        WindowPlan,
     },
     schema::{SchemaMap, SchemaMapPlan, SchemaPlan},
 };

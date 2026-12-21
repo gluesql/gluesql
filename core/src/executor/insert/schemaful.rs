@@ -211,7 +211,7 @@ fn evaluate_value<T: GStore>(
     column_def: &ColumnDefPlan,
     expr: &ExprPlan,
 ) -> Result<Value> {
-    evaluate(storage, stmt_context, None, None, expr)?
+    evaluate(storage, stmt_context, None, None, None, expr)?
         .try_into_value(&column_def.data_type, column_def.nullable)
 }
 
