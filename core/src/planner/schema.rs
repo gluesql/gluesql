@@ -36,6 +36,7 @@ pub fn plan_schema_map<T: Store + ?Sized>(
             table_name,
             assignments,
             selection,
+            ..
         } => {
             dependencies.names.insert(table_name.clone());
 
@@ -50,6 +51,7 @@ pub fn plan_schema_map<T: Store + ?Sized>(
         StatementPlanKind::Delete {
             table_name,
             selection,
+            ..
         } => {
             dependencies.names.insert(table_name.clone());
             referencing_targets.insert(table_name.clone());

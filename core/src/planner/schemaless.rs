@@ -50,6 +50,7 @@ fn transform_statement(schema_map: &SchemaMap, kind: &mut StatementPlanKind) {
             table_name,
             assignments,
             selection,
+            ..
         } => {
             let table_is_schemaless = is_schemaless_table(schema_map, table_name);
 
@@ -69,6 +70,7 @@ fn transform_statement(schema_map: &SchemaMap, kind: &mut StatementPlanKind) {
         StatementPlanKind::Delete {
             table_name,
             selection,
+            ..
         } => {
             let table_is_schemaless = is_schemaless_table(schema_map, table_name);
 
