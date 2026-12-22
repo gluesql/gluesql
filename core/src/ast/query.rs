@@ -412,12 +412,23 @@ impl ToSqlUnquoted for TableAlias {
 
 impl TableAlias {
     fn to_sql_with(&self, quoted: bool) -> String {
-        let TableAlias { name, .. } = self;
-
-        if quoted {
-            format!(r#"AS "{name}""#)
+        let TableAlias { name, columns } = self;
+        let (name, columns) = if quoted {
+            (
+                format!(r#""{name}""#),
+                columns
+                    .iter()
+                    .map(|c| format!(r#""{}""#, c.replace('"', r#""""#)))
+                    .join(", "),
+            )
         } else {
+            (name.to_owned(), columns.join(", "))
+        };
+
+        if columns.is_empty() {
             format!("AS {name}")
+        } else {
+            format!("AS {name}({columns})")
         }
     }
 }
@@ -557,8 +568,8 @@ mod tests {
                 OrderByExpr, Projection, Query, Select, SelectItem, SetExpr, TableAlias,
                 TableFactor, TableWithJoins, ToSql, ToSqlUnquoted, Values,
             },
-            parse_sql::parse_expr,
-            translate::{NO_PARAMS, translate_expr},
+            parse_sql::{parse, parse_expr},
+            translate::{NO_PARAMS, translate, translate_expr},
         },
         bigdecimal::BigDecimal,
         std::str::FromStr,
@@ -1059,6 +1070,22 @@ mod tests {
         }
         .to_sql();
         assert_eq!(actual, expected);
+
+        let actual = r#"AS "F"("a", "b")"#;
+        let expected = TableAlias {
+            name: "F".to_owned(),
+            columns: vec!["a".to_owned(), "b".to_owned()],
+        }
+        .to_sql();
+        assert_eq!(actual, expected);
+
+        let actual = r#"AS "F"("a""b")"#;
+        let expected = TableAlias {
+            name: "F".to_owned(),
+            columns: vec![r#"a"b"#.to_owned()],
+        }
+        .to_sql();
+        assert_eq!(actual, expected);
     }
 
     #[test]
@@ -1070,6 +1097,63 @@ mod tests {
         }
         .to_sql_unquoted();
         assert_eq!(actual, expected);
+
+        let actual = "AS F(a, b)";
+        let expected = TableAlias {
+            name: "F".to_owned(),
+            columns: vec!["a".to_owned(), "b".to_owned()],
+        }
+        .to_sql_unquoted();
+        assert_eq!(actual, expected);
+    }
+
+    fn query(sql: &str) -> Query {
+        match translate(&parse(sql).expect(sql)[0]).expect(sql) {
+            crate::ast::Statement::Query(query) => query,
+            statement => panic!("{sql}: expected query, got {statement:?}"),
+        }
+    }
+
+    #[test]
+    fn table_alias_round_trip() {
+        // Every source kind that carries a TableAlias, with and without a column list.
+        [
+            r#"SELECT * FROM "t" AS "x""#,
+            r#"SELECT * FROM "t" AS "x"("a", "b")"#,
+            r#"SELECT * FROM "t" AS "x"("a""b")"#,
+            r#"SELECT * FROM (SELECT a, b FROM t) AS "x""#,
+            r#"SELECT * FROM (SELECT a, b FROM t) AS "x"("a", "b")"#,
+            r#"SELECT * FROM SERIES(3) AS "x""#,
+            r#"SELECT * FROM SERIES(3) AS "x"("a")"#,
+            r#"SELECT * FROM "GLUE_TABLES" AS "x""#,
+            r#"SELECT * FROM "GLUE_TABLES" AS "x"("a", "b")"#,
+        ]
+        .into_iter()
+        .for_each(|sql| {
+            let ast = query(sql);
+            let sql = ast.to_sql();
+            assert_eq!(query(&sql), ast, "{sql}");
+        });
+    }
+
+    #[test]
+    fn table_alias_unquoted_round_trip() {
+        [
+            "SELECT * FROM t AS x",
+            "SELECT * FROM t AS x(a, b)",
+            "SELECT * FROM (SELECT a, b FROM t) AS x",
+            "SELECT * FROM (SELECT a, b FROM t) AS x(a, b)",
+            "SELECT * FROM SERIES(3) AS x",
+            "SELECT * FROM SERIES(3) AS x(a)",
+            "SELECT * FROM GLUE_TABLES AS x",
+            "SELECT * FROM GLUE_TABLES AS x(a, b)",
+        ]
+        .into_iter()
+        .for_each(|sql| {
+            let ast = query(sql);
+            let sql = ast.to_sql_unquoted();
+            assert_eq!(query(&sql), ast, "{sql}");
+        });
     }
 
     #[test]
