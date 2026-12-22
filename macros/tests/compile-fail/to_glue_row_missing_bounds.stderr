@@ -10,12 +10,18 @@ error[E0599]: the method `to_glue_row` exists for struct `Record<NotConvertible>
 17 |     let _ = rec.to_glue_row();
    |                 ^^^^^^^^^^^ method cannot be called on `Record<NotConvertible>` due to unsatisfied trait bounds
    |
-   = note: trait bound `NotConvertible: ToParamLiteral` was not satisfied
+note: trait bound `NotConvertible: ToParamLiteral` was not satisfied
+  --> tests/compile-fail/to_glue_row_missing_bounds.rs:8:10
+   |
+ 8 | #[derive(ToGlueRow)]
+   |          ^^^^^^^^^ type parameter would need to implement `ToGlueRow`
 note: the trait `ToParamLiteral` must be implemented
   --> $WORKSPACE/core/src/translate/param.rs
    |
    | pub trait ToParamLiteral {
    | ^^^^^^^^^^^^^^^^^^^^^^^^
+   = help: consider manually implementing the trait to avoid undesired bounds
    = help: items from traits can only be used if the trait is implemented and in scope
    = note: the following trait defines an item `to_glue_row`, perhaps you need to implement it:
            candidate #1: `ToGlueRow`
+   = note: this error originates in the derive macro `ToGlueRow` (in Nightly builds, run with -Z macro-backtrace for more info)

@@ -391,24 +391,22 @@ fn project_source(input: &ProjectInputPlan) -> (&SourcePlan, bool) {
 
 fn transform_query_expr(schema_map: &SchemaMap, expr: &mut ExprPlan, state: &QueryRewriteState) {
     visit_mut_expr(expr, &mut |e| match e {
-        ExprPlan::Identifier(ident) => {
-            if state.rewrite_unqualified_identifiers {
-                *e = ExprPlan::ArrayIndex {
-                    obj: Box::new(ExprPlan::Identifier(SCHEMALESS_DOC_COLUMN.to_owned())),
-                    indexes: vec![ExprPlan::Literal(Literal::QuotedString(ident.to_owned()))],
-                };
-            }
+        ExprPlan::Identifier(ident) if state.rewrite_unqualified_identifiers => {
+            *e = ExprPlan::ArrayIndex {
+                obj: Box::new(ExprPlan::Identifier(SCHEMALESS_DOC_COLUMN.to_owned())),
+                indexes: vec![ExprPlan::Literal(Literal::QuotedString(ident.to_owned()))],
+            };
         }
-        ExprPlan::CompoundIdentifier { alias, ident } => {
-            if state.schemaless_aliases.contains(alias) {
-                *e = ExprPlan::ArrayIndex {
-                    obj: Box::new(ExprPlan::CompoundIdentifier {
-                        alias: alias.to_owned(),
-                        ident: SCHEMALESS_DOC_COLUMN.to_owned(),
-                    }),
-                    indexes: vec![ExprPlan::Literal(Literal::QuotedString(ident.to_owned()))],
-                };
-            }
+        ExprPlan::CompoundIdentifier { alias, ident }
+            if state.schemaless_aliases.contains(alias) =>
+        {
+            *e = ExprPlan::ArrayIndex {
+                obj: Box::new(ExprPlan::CompoundIdentifier {
+                    alias: alias.to_owned(),
+                    ident: SCHEMALESS_DOC_COLUMN.to_owned(),
+                }),
+                indexes: vec![ExprPlan::Literal(Literal::QuotedString(ident.to_owned()))],
+            };
         }
         ExprPlan::Subquery(subquery)
         | ExprPlan::Exists { subquery, .. }
