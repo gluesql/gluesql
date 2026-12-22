@@ -11,13 +11,11 @@ use {
     },
 };
 
-// A schemaless row must be a single `Value::Map` (#1878). Any other row is
-// rejected, and the rows already in the file stay as they are.
 #[test]
 fn schemaless_write_rejects_invalid_row() {
     let path = "./tests/schemaless_invalid_shape/";
     let error = Err(Error::StorageMsg(
-        JsonStorageError::JsonObjectTypeRequired.to_string(),
+        JsonStorageError::UnexpectedNonMapRowForSchemalessTable.to_string(),
     ));
     let map = || Value::Map(BTreeMap::from([("id".to_owned(), Value::I64(2))]));
 

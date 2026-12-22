@@ -198,7 +198,7 @@ impl JsonStorage {
                         (Some(Value::Map(map)), None) => Some(map),
                         _ => None,
                     }
-                    .map_storage_err(JsonStorageError::JsonObjectTypeRequired)?;
+                    .map_storage_err(JsonStorageError::UnexpectedNonMapRowForSchemalessTable)?;
 
                     map.into_iter()
                         .map(|(key, value)| Ok((key, value.try_into()?)))
