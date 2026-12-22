@@ -14,6 +14,16 @@ VALUES
 -- | true          |
 -- | true          |
 
+-- @name: % and _ also match a line break
+VALUES
+    (('a' || CHR(10) || 'b') LIKE 'a%b'),
+    (('a' || CHR(10) || 'b') ILIKE 'A_B');
+-- @expect:
+-- | column1: Bool |
+-- | ------------- |
+-- | true          |
+-- | true          |
+
 CREATE TABLE Pattern (
     id INTEGER,
     name TEXT

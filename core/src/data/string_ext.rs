@@ -30,7 +30,7 @@ impl StringExt for str {
         };
 
         Ok(Regex::new(&format!(
-            "^{}$",
+            "(?s)^{}$",
             regex::escape(match_pattern.as_str())
                 .replace('%', ".*")
                 .replace('_', ".")
