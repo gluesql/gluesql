@@ -27,6 +27,9 @@ GlueSQL is quite sticky: it brings SQL to your application's storage. Use a prov
 
 ### Rust
 
+GlueSQL's minimum supported Rust version (MSRV) is 1.94.0.
+For development and tests, use the toolchain specified in [rust-toolchain.toml](rust-toolchain.toml).
+
 ```bash
 cargo add gluesql
 ```
