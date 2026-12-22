@@ -115,12 +115,31 @@ fn migrate(path: &Path) -> StorageResult<MigrationReport> {
     ensure_current_version(&checked)?;
     checked.close()?;
 
-    let permissions = file.metadata()?.permissions();
-    copy.as_file().set_permissions(permissions)?;
+    copy_permissions(&file, copy.as_file())?;
     copy.as_file().sync_all()?;
     copy.persist(path).map_err(|err| err.error)?;
 
     Ok(report)
+}
+
+fn copy_permissions(source: &File, target: &File) -> io::Result<()> {
+    let original = source.metadata()?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, fchown};
+
+        let current = target.metadata()?;
+        let uid = (current.uid() != original.uid()).then_some(original.uid());
+        let gid = (current.gid() != original.gid()).then_some(original.gid());
+
+        // Changing ownership can clear the setuid and setgid bits.
+        if uid.is_some() || gid.is_some() {
+            fchown(target, uid, gid)?;
+        }
+    }
+
+    target.set_permissions(original.permissions())
 }
 
 fn migration_report(db: &impl ReadableDatabase) -> StorageResult<MigrationReport> {

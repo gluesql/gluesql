@@ -73,7 +73,7 @@ fn empty_v5_database_can_be_upgraded_without_a_schema_table() {
 
 #[cfg(unix)]
 #[test]
-fn upgrade_replaces_the_target_and_preserves_the_symlink_and_permissions() {
+fn upgrade_via_symlink_preserves_target_ownership_and_permissions() {
     use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 
     let file = TestFile::fixture("v5/indexed.redb");
@@ -87,6 +87,8 @@ fn upgrade_replaces_the_target_and_preserves_the_symlink_and_permissions() {
     assert_eq!(fs::read_link(&link.0).unwrap(), file.0);
     let replaced = fs::metadata(&file.0).unwrap();
     assert_ne!(original.ino(), replaced.ino());
+    assert_eq!(replaced.uid(), original.uid());
+    assert_eq!(replaced.gid(), original.gid());
     assert_eq!(replaced.permissions().mode(), original.permissions().mode());
     assert_eq!(file.version(), 6);
 }
