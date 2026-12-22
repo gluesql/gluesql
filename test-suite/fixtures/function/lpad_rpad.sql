@@ -142,3 +142,24 @@ SELECT LPAD(name, 10.1, 'ab') FROM Item
 SELECT RPAD(name, 10.1, 'ab') FROM Item
 -- @expect: error Evaluate.FunctionRequiresIntegerValue
 -- @json: "RPAD"
+
+-- @name: LPAD and RPAD count characters, not bytes
+SELECT
+    LPAD(CHR(233), 3, 'a') AS lpad,
+    RPAD('ab', 4, CHR(233)) AS rpad,
+    LPAD(CHR(233) || 'abc', 1) AS cut
+FROM Item
+-- @expect:
+-- | lpad: Str  | rpad: Str        | cut: Str |
+-- | ---------- | ---------------- | -------- |
+-- | "aa\u00e9" | "ab\u00e9\u00e9" | "\u00e9" |
+
+-- @name: LPAD and RPAD add nothing with an empty fill string
+SELECT
+    LPAD('a', 3, '') AS lpad,
+    RPAD('a', 3, '') AS rpad
+FROM Item
+-- @expect:
+-- | lpad: Str | rpad: Str |
+-- | --------- | --------- |
+-- | "a"       | "a"       |
