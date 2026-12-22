@@ -52,7 +52,7 @@ pub(super) fn open_database(path: &Path) -> StorageResult<Database> {
         ensure_current_version(&db)?;
         db.close()?;
     } else {
-        // After a crash, recover a disposable copy to inspect its version.
+        // Recover a disposable copy to inspect the version without changing the original.
         let copy = temporary_copy(&file, path)?;
         let recovered = Database::open(copy.path())?;
         ensure_current_version(&recovered)?;
@@ -155,14 +155,22 @@ fn migration_report(db: &impl ReadableDatabase) -> StorageResult<MigrationReport
     })
 }
 
-// SingleWriter readers skip the allocator metadata written by redb 2.
-// A file needing recovery can only be inspected on a temporary copy.
 fn open_read_only(file: &File) -> StorageResult<Option<ReadOnlyDatabase>> {
+    // SingleWriter skips redb 2 allocator metadata, avoiding a copy of clean v5 files.
     let backend = FileBackend::new(file.try_clone()?);
     let mut builder = Database::builder();
     builder.set_concurrency_mode(ConcurrencyMode::SingleWriter);
 
-    match builder.open_read_only_with_backend(backend) {
+    let result = match builder.open_read_only_with_backend(backend) {
+        // Retry with whole-file locking on platforms without byte-range locks.
+        Err(DatabaseError::Storage(redb::StorageError::Unsupported)) => {
+            let backend = FileBackend::new(file.try_clone()?);
+            Database::builder().open_read_only_with_backend(backend)
+        }
+        result => result,
+    };
+
+    match result {
         Ok(db) => Ok(Some(db)),
         Err(DatabaseError::RepairAborted) => Ok(None),
         Err(err) => Err(err.into()),
