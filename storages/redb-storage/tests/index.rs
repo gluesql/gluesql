@@ -2,7 +2,7 @@
 pub mod database;
 
 use {
-    database::{Snapshot, TestFile, snapshot, write_database},
+    database::{META, TestFile, VERSION_KEY},
     gluesql_core::{
         ast::IndexOperator,
         data::{Key, Schema, Value},
@@ -11,8 +11,10 @@ use {
         store::{Index, IndexError, ScanColumns, Store, StoreMut, Transaction},
     },
     gluesql_redb_storage::{MigrationReport, RedbStorage, migrate_to_latest},
-    redb::{Database, MultimapTableHandle, TableDefinition},
-    std::collections::BTreeMap,
+    redb::{
+        Database, MultimapTableHandle, ReadOnlyDatabase, ReadableDatabase, ReadableTable,
+        TableDefinition,
+    },
 };
 
 fn select(glue: &mut Glue<RedbStorage>, sql: &str) -> Vec<Vec<Value>> {
@@ -164,21 +166,103 @@ fn index_transaction_changes_survive_reopen() {
 }
 
 #[test]
-fn v4_payloads_are_preserved_before_creating_persistent_indexes() {
+fn close_rolls_back_pending_rows_and_index_entries() {
+    let file = TestFile::empty();
+    let mut glue = Glue::new(RedbStorage::new(&file.0).unwrap());
+    glue.execute(
+        "CREATE TABLE Items (id INT PRIMARY KEY, n INT);
+         INSERT INTO Items VALUES (1, 10);
+         CREATE INDEX by_n ON Items (n);
+         BEGIN;
+         INSERT INTO Items VALUES (2, 10)",
+    )
+    .unwrap();
+
+    assert_eq!(
+        lookup_index(&glue.storage, "Items", "by_n", Value::I64(10)),
+        vec![
+            vec![Value::I64(1), Value::I64(10)],
+            vec![Value::I64(2), Value::I64(10)],
+        ]
+    );
+    glue.storage.close().unwrap();
+
+    let mut reopened = Glue::new(RedbStorage::new(&file.0).unwrap());
+    assert_eq!(
+        select(&mut reopened, "SELECT id FROM Items"),
+        vec![vec![Value::I64(1)]]
+    );
+    assert_eq!(
+        lookup_index(&reopened.storage, "Items", "by_n", Value::I64(10)),
+        vec![vec![Value::I64(1), Value::I64(10)]]
+    );
+    reopened.storage.close().unwrap();
+
+    file.assert_integrity();
+}
+
+#[test]
+fn in_place_upgrade_preserves_redb_2_indexes() {
+    let file = TestFile::fixture("v5/indexed.redb");
+
+    assert_eq!(
+        migrate_to_latest(&file.0).unwrap(),
+        MigrationReport {
+            migrated_tables: 0,
+            unchanged_tables: 1,
+            rewritten_rows: 0,
+        }
+    );
+    assert_eq!(file.version(), 6);
+
+    let mut glue = Glue::new(RedbStorage::new(&file.0).unwrap());
+    assert_eq!(
+        lookup_index(&glue.storage, "Items", "by_n", Value::I64(10)),
+        vec![
+            vec![Value::I64(2), Value::I64(10), Value::Null],
+            vec![Value::I64(3), Value::I64(10), Value::Str("x".into())],
+        ]
+    );
+
+    glue.execute(
+        "UPDATE Items SET n = 40 WHERE id = 2;
+         INSERT INTO Items VALUES (4, 20, 'new')",
+    )
+    .unwrap();
+    drop(glue);
+
+    let reopened = RedbStorage::new(&file.0).unwrap();
+    let ids: Vec<_> = scan_index(&reopened, "Items", "by_n", Some(true), None)
+        .into_iter()
+        .map(|(_, row)| row[0].clone())
+        .collect();
+    assert_eq!(ids, [3, 4, 1, 2].map(Value::I64));
+    drop(reopened);
+
+    file.assert_integrity();
+}
+
+#[test]
+fn v5_payloads_are_preserved_before_creating_persistent_indexes() {
+    const SCHEMAS: TableDefinition<&str, Vec<u8>> = TableDefinition::new("__SCHEMA__");
+    const ITEMS: TableDefinition<&[u8], Vec<u8>> = TableDefinition::new("Items");
+
     let file = TestFile::empty();
     let schema = Schema::from_ddl("CREATE TABLE Items (n INT)").unwrap();
-    let source = Snapshot {
-        version: Some(4),
-        schemas: BTreeMap::from([("Items".into(), bincode::serialize(&schema).unwrap())]),
-        rows: BTreeMap::from([(
-            "Items".into(),
-            vec![(
-                Key::I64(1).to_cmp_be_bytes().unwrap(),
-                bincode::serialize(&(Key::I64(1), vec![Value::I64(10)])).unwrap(),
-            )],
-        )]),
-    };
-    write_database(&file, true, &source);
+    let schema_bytes = bincode::serialize(&schema).unwrap();
+    let key = Key::I64(1).to_cmp_be_bytes().unwrap();
+    let row_bytes = bincode::serialize(&(Key::I64(1), vec![Value::I64(10)])).unwrap();
+
+    file.write(|txn| {
+        let mut meta = txn.open_table(META).unwrap();
+        let mut schemas = txn.open_table(SCHEMAS).unwrap();
+        let mut items = txn.open_table(ITEMS).unwrap();
+
+        meta.insert(VERSION_KEY, 5).unwrap();
+        schemas.insert("Items", &schema_bytes).unwrap();
+        items.insert(key.as_slice(), &row_bytes).unwrap();
+    });
+
     let expected = MigrationReport {
         migrated_tables: 0,
         unchanged_tables: 1,
@@ -186,10 +270,21 @@ fn v4_payloads_are_preserved_before_creating_persistent_indexes() {
     };
     assert_eq!(migrate_to_latest(&file.0).unwrap(), expected);
     assert_eq!(migrate_to_latest(&file.0).unwrap(), expected);
-    let migrated = snapshot(&file);
-    assert_eq!(migrated.version, Some(5));
-    assert_eq!(migrated.schemas, source.schemas);
-    assert_eq!(migrated.rows, source.rows);
+    assert_eq!(file.version(), 6);
+
+    {
+        let db = ReadOnlyDatabase::open(&file.0).unwrap();
+        let txn = db.begin_read().unwrap();
+        let schemas = txn.open_table(SCHEMAS).unwrap();
+        let items = txn.open_table(ITEMS).unwrap();
+
+        assert_eq!(schemas.get("Items").unwrap().unwrap().value(), schema_bytes);
+        assert_eq!(
+            items.get(key.as_slice()).unwrap().unwrap().value(),
+            row_bytes
+        );
+    }
+
     let mut glue = Glue::new(RedbStorage::new(&file.0).unwrap());
     glue.execute("CREATE INDEX by_n ON Items (n)").unwrap();
     drop(glue);
@@ -199,6 +294,7 @@ fn v4_payloads_are_preserved_before_creating_persistent_indexes() {
         lookup_index(&reopened.storage, "Items", "by_n", Value::I64(10)),
         vec![vec![Value::I64(10)]]
     );
+
     reopened.execute("UPDATE Items SET n = 20").unwrap();
     assert_eq!(
         lookup_index(&reopened.storage, "Items", "by_n", Value::I64(10)),
@@ -539,32 +635,45 @@ fn index_scan_reports_a_missing_row_when_the_iterator_reaches_it() {
     let mut glue = Glue::new(RedbStorage::new(&file.0).unwrap());
     glue.execute(
         "CREATE TABLE Items (id INT PRIMARY KEY, n INT);
-         INSERT INTO Items VALUES (1, 10), (2, 20);
+         INSERT INTO Items VALUES (1, 10), (2, 20), (3, 20);
          CREATE INDEX by_n ON Items (n)",
     )
     .unwrap();
     drop(glue);
 
-    let db = Database::open(&file.0).unwrap();
-    let txn = db.begin_write().unwrap();
-    txn.open_table(TableDefinition::<&[u8], Vec<u8>>::new("Items"))
-        .unwrap()
-        .remove(Key::I64(2).to_cmp_be_bytes().unwrap().as_slice())
-        .unwrap();
-    txn.commit().unwrap();
-    drop(db);
+    // Leave the index entry for row 3 in place.
+    file.write(|txn| {
+        let items = TableDefinition::<&[u8], Vec<u8>>::new("Items");
+        let key = Key::I64(3).to_cmp_be_bytes().unwrap();
+        txn.open_table(items)
+            .unwrap()
+            .remove(key.as_slice())
+            .unwrap();
+    });
 
     let storage = RedbStorage::new(&file.0).unwrap();
-    let mut rows = storage
+    let mut range = storage
         .scan_indexed_data("Items", "by_n", None, None)
         .unwrap();
     assert_eq!(
-        rows.next(),
+        range.next(),
         Some(Ok((Key::I64(1), vec![Value::I64(1), Value::I64(10)])))
     );
-    assert_eq!(
-        rows.next(),
-        Some(Err(Error::Index(IndexError::ConflictOnEmptyIndexValueScan)))
-    );
-    assert_eq!(rows.next(), None);
+
+    let predicate = Some((&IndexOperator::Eq, Value::I64(20)));
+    let equal = storage
+        .scan_indexed_data("Items", "by_n", None, predicate)
+        .unwrap();
+
+    for mut rows in [range, equal] {
+        assert_eq!(
+            rows.next(),
+            Some(Ok((Key::I64(2), vec![Value::I64(2), Value::I64(20)])))
+        );
+        assert_eq!(
+            rows.next(),
+            Some(Err(Error::Index(IndexError::ConflictOnEmptyIndexValueScan)))
+        );
+        assert_eq!(rows.next(), None);
+    }
 }
