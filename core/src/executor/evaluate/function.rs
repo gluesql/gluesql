@@ -214,18 +214,11 @@ pub fn left_or_right<'a>(
         .into_control_flow()?;
 
     let converted = if name == "LEFT" {
-        string.get(..size).map(ToOwned::to_owned).unwrap_or(string)
+        string.chars().take(size).collect()
     } else {
-        let start_pos = if size > string.len() {
-            0
-        } else {
-            string.len() - size
-        };
+        let skip = string.chars().count().saturating_sub(size);
 
-        string
-            .get(start_pos..)
-            .map(ToOwned::to_owned)
-            .unwrap_or(string)
+        string.chars().skip(skip).collect()
     };
 
     Continue(Evaluated::Value(Cow::Owned(Value::Str(converted))))
@@ -248,11 +241,9 @@ pub fn lpad_or_rpad<'a>(
         None => " ".to_owned(),
     };
 
-    let result = if size > string.len() {
-        let padding_size = size - string.len();
-        let repeat_count = padding_size / fill.len();
-        let plus_count = padding_size % fill.len();
-        let fill = fill.repeat(repeat_count) + &fill[0..plus_count];
+    let len = string.chars().count();
+    let result = if size > len {
+        let fill: String = fill.chars().cycle().take(size - len).collect();
 
         if name == "LPAD" {
             fill + &string
@@ -260,7 +251,7 @@ pub fn lpad_or_rpad<'a>(
             string + &fill
         }
     } else {
-        string[0..size].to_owned()
+        string.chars().take(size).collect()
     };
 
     Continue(Evaluated::Value(Cow::Owned(Value::Str(result))))
