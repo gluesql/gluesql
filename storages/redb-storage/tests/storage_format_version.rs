@@ -1,224 +1,232 @@
-//! Storage initialization and version admission through both public constructors.
+//! File admission and migration through the public storage API.
 #[path = "migration/database.rs"]
 pub mod database;
 
 use {
-    database::{META, SCHEMAS, Snapshot, TestFile, VERSION_KEY, snapshot, write_database},
-    gluesql_core::{
-        data::{Key, Schema, Value},
-        error::Error,
-    },
+    database::{META, TestFile, VERSION_KEY},
+    gluesql_core::error::Error,
     gluesql_redb_storage::{
         MigrationReport, REDB_STORAGE_FORMAT_VERSION, RedbStorage, migrate_to_latest,
     },
     redb::{Database, TableDefinition},
-    std::collections::BTreeMap,
+    std::fs,
 };
 
-fn state(version: Option<u32>) -> Snapshot {
-    Snapshot {
-        version,
-        schemas: BTreeMap::new(),
-        rows: BTreeMap::new(),
-    }
-}
-
-fn assert_both_constructors_reject(file: &TestFile, message: &str) {
-    assert_eq!(
-        RedbStorage::new(&file.0).err().unwrap(),
-        Error::StorageMsg(message.into())
-    );
-    let db = Database::open(&file.0).unwrap();
-    assert_eq!(
-        RedbStorage::from_database(db).err().unwrap(),
-        Error::StorageMsg(message.into())
-    );
-}
-
 #[test]
-fn new_storage_records_v5_and_the_current_physical_format() {
-    assert_eq!(REDB_STORAGE_FORMAT_VERSION, 5);
+fn new_storage_records_v6_and_admits_both_constructors() {
     let file = TestFile::empty();
     drop(RedbStorage::new(&file.0).unwrap());
-    assert_eq!(snapshot(&file).version, Some(5));
+
+    assert_eq!(REDB_STORAGE_FORMAT_VERSION, 6);
+    assert_eq!(file.version(), 6);
+
     let mut db = Database::open(&file.0).unwrap();
-    assert!(!db.upgrade().unwrap());
-    drop(RedbStorage::from_database(db).unwrap());
+    assert!(db.check_integrity().unwrap());
+    RedbStorage::from_database(db).unwrap();
 }
 
 #[test]
-fn both_constructors_block_each_supported_old_version_until_migration() {
-    for (version, found, physical_v3) in [
-        (None, 1, false),
-        (Some(2), 2, false),
-        (Some(3), 3, true),
-        (Some(4), 4, true),
-    ] {
-        let file = TestFile::empty();
-        write_database(&file, physical_v3, &state(version));
-        let before = snapshot(&file);
-        let message = format!(
-            "[RedbStorage] migration required (found v{found}, expected v5); migrate redb-storage data to the latest format before opening"
-        );
-        assert_both_constructors_reject(&file, &message);
-        assert_eq!(snapshot(&file), before);
-        migrate_to_latest(&file.0).unwrap();
-        assert_eq!(snapshot(&file).version, Some(5));
-        drop(RedbStorage::new(&file.0).unwrap());
-        drop(RedbStorage::from_database(Database::open(&file.0).unwrap()).unwrap());
-    }
-}
-
-#[test]
-fn unsupported_and_newer_versions_are_rejected_without_changes() {
-    // Historical v1 is represented by absent metadata, not a stored value 1.
-    for (version, message) in [
-        (0, "[RedbStorage] unsupported format version v0"),
-        (1, "[RedbStorage] unsupported format version v1"),
-        (6, "[RedbStorage] unsupported newer format version v6"),
-    ] {
-        let file = TestFile::empty();
-        write_database(&file, true, &state(Some(version)));
-        let before = snapshot(&file);
-        assert_both_constructors_reject(&file, message);
-        assert_eq!(
-            migrate_to_latest(&file.0),
-            Err(Error::StorageMsg(message.into()))
-        );
-        assert_eq!(snapshot(&file), before);
-    }
-}
-
-#[test]
-fn metadata_table_without_a_version_key_is_not_treated_as_v1() {
+fn upgrading_a_current_file_leaves_it_unchanged() {
     let file = TestFile::empty();
-    write_database(&file, true, &state(Some(3)));
-    {
+    drop(RedbStorage::new(&file.0).unwrap());
+    let before = fs::read(&file.0).unwrap();
+
+    assert_eq!(
+        migrate_to_latest(&file.0).unwrap(),
+        MigrationReport::default()
+    );
+    assert!(fs::read(&file.0).unwrap() == before);
+}
+
+#[test]
+fn opening_v5_requires_an_explicit_upgrade_and_leaves_the_file_unchanged() {
+    let file = TestFile::fixture("v5/indexed.redb");
+    let before = fs::read(&file.0).unwrap();
+
+    assert_eq!(
+        RedbStorage::new(&file.0).err(),
+        Some(Error::StorageMsg(
+            "[RedbStorage] format v5 requires an upgrade to v6. \
+             Run gluesql --storage redb --path <source> --upgrade"
+                .into()
+        ))
+    );
+    assert!(fs::read(&file.0).unwrap() == before);
+}
+
+#[test]
+fn empty_v5_database_can_be_upgraded_without_a_schema_table() {
+    let file = TestFile::empty();
+    file.write(|txn| {
+        txn.open_table(META)
+            .unwrap()
+            .insert(VERSION_KEY, 5)
+            .unwrap();
+    });
+
+    assert_eq!(
+        migrate_to_latest(&file.0).unwrap(),
+        MigrationReport::default()
+    );
+    assert_eq!(file.version(), 6);
+}
+
+#[cfg(unix)]
+#[test]
+fn upgrade_via_symlink_preserves_target_ownership_and_permissions() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+
+    let file = TestFile::fixture("v5/indexed.redb");
+    fs::set_permissions(&file.0, fs::Permissions::from_mode(0o640)).unwrap();
+    let original = fs::metadata(&file.0).unwrap();
+
+    let link = TestFile::empty();
+    symlink(&file.0, &link.0).unwrap();
+    migrate_to_latest(&link.0).unwrap();
+
+    assert_eq!(fs::read_link(&link.0).unwrap(), file.0);
+    let replaced = fs::metadata(&file.0).unwrap();
+    assert_ne!(original.ino(), replaced.ino());
+    assert_eq!(replaced.uid(), original.uid());
+    assert_eq!(replaced.gid(), original.gid());
+    assert_eq!(replaced.permissions().mode(), original.permissions().mode());
+    assert_eq!(file.version(), 6);
+}
+
+#[test]
+fn schema_error_on_the_copy_keeps_the_original_and_removes_the_temporary_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = TestFile(dir.path().join("data.redb"));
+    let invalid_schema = TableDefinition::<&[u8], Vec<u8>>::new("__SCHEMA__");
+
+    file.write(|txn| {
+        txn.open_table(META)
+            .unwrap()
+            .insert(VERSION_KEY, 5)
+            .unwrap();
+        txn.open_table(invalid_schema).unwrap();
+    });
+
+    let before = fs::read(&file.0).unwrap();
+    assert_eq!(
+        migrate_to_latest(&file.0),
+        Err(Error::StorageMsg(
+            "__SCHEMA__ has key type &[u8] and value type Vec<u8>, \
+             but was opened with key type &str and value type Vec<u8>"
+                .into()
+        ))
+    );
+    assert!(fs::read(&file.0).unwrap() == before);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn missing_input_never_creates_a_database() {
+    let file = TestFile::empty();
+    assert!(migrate_to_latest(&file.0).is_err());
+    assert!(!file.0.exists());
+}
+
+#[test]
+fn physical_v2_is_rejected_without_modifying_the_file() {
+    assert_unchanged_on_rejection(
+        &TestFile::fixture("v1/defaults.redb"),
+        "[RedbStorage] unsupported redb file format v2. \
+         Use the GlueSQL 0.21.0 CLI on a copy of a GlueSQL 0.19 file first",
+    );
+}
+
+#[test]
+fn gluesql_v3_is_rejected_without_modifying_the_file() {
+    assert_unchanged_on_rejection(
+        &TestFile::fixture("v3/current_ambiguous.redb"),
+        "[RedbStorage] format v3 requires the GlueSQL 0.21.0 CLI first. \
+         Upgrade a copy to v5 before migrating to v6",
+    );
+}
+
+#[test]
+fn older_and_unknown_metadata_are_rejected_by_both_constructors_and_migration() {
+    for (version, message) in [
+        (
+            None,
+            "[RedbStorage] format v1 requires the GlueSQL 0.21.0 CLI first. \
+             Upgrade a copy to v5 before migrating to v6",
+        ),
+        (
+            Some(2),
+            "[RedbStorage] format v2 requires the GlueSQL 0.21.0 CLI first. \
+             Upgrade a copy to v5 before migrating to v6",
+        ),
+        (
+            Some(4),
+            "[RedbStorage] format v4 requires the GlueSQL 0.21.0 CLI first. \
+             Upgrade a copy to v5 before migrating to v6",
+        ),
+        (Some(0), "[RedbStorage] unsupported format version v0"),
+        (Some(1), "[RedbStorage] unsupported format version v1"),
+        (Some(7), "[RedbStorage] unsupported newer format version v7"),
+    ] {
+        let file = TestFile::empty();
+        file.write(|txn| {
+            if let Some(version) = version {
+                txn.open_table(META)
+                    .unwrap()
+                    .insert(VERSION_KEY, version)
+                    .unwrap();
+            }
+        });
+
+        assert_unchanged_on_rejection(&file, message);
+
         let db = Database::open(&file.0).unwrap();
-        let txn = db.begin_write().unwrap();
-        txn.open_table(META).unwrap().remove(VERSION_KEY).unwrap();
-        txn.commit().unwrap();
+        assert_eq!(
+            RedbStorage::from_database(db).err(),
+            Some(Error::StorageMsg(message.into()))
+        );
     }
-    let message = "[RedbStorage] invalid storage format metadata: missing format version key";
-    assert_both_constructors_reject(&file, message);
+}
+
+#[test]
+fn missing_version_key_is_rejected_without_changes() {
+    let file = TestFile::empty();
+    file.write(|txn| {
+        txn.open_table(META).unwrap();
+    });
+
+    assert_unchanged_on_rejection(
+        &file,
+        "[RedbStorage] invalid storage format metadata: missing format version key",
+    );
+}
+
+#[test]
+fn wrong_metadata_type_is_rejected_without_changes() {
+    let file = TestFile::empty();
+    let invalid_meta = TableDefinition::<&str, Vec<u8>>::new("__GLUESQL_META__");
+    file.write(|txn| {
+        txn.open_table(invalid_meta).unwrap();
+    });
+
+    assert_unchanged_on_rejection(
+        &file,
+        "__GLUESQL_META__ has key type &str and value type Vec<u8>, \
+         but was opened with key type &str and value type u32",
+    );
+}
+
+fn assert_unchanged_on_rejection(file: &TestFile, message: &str) {
+    let before = fs::read(&file.0).unwrap();
+
+    assert_eq!(
+        RedbStorage::new(&file.0).err(),
+        Some(Error::StorageMsg(message.into()))
+    );
+    assert!(fs::read(&file.0).unwrap() == before);
+
     assert_eq!(
         migrate_to_latest(&file.0),
         Err(Error::StorageMsg(message.into()))
     );
-}
-
-#[test]
-fn metadata_table_with_the_wrong_value_type_is_rejected() {
-    let file = TestFile::empty();
-    let db = Database::create(&file.0).unwrap();
-    let txn = db.begin_write().unwrap();
-    txn.open_table(TableDefinition::<&str, Vec<u8>>::new("__GLUESQL_META__"))
-        .unwrap()
-        .insert(VERSION_KEY, vec![2, 0, 0, 0])
-        .unwrap();
-    txn.commit().unwrap();
-    let message = db
-        .begin_read()
-        .unwrap()
-        .open_table(META)
-        .unwrap_err()
-        .to_string();
-    drop(db);
-    assert_both_constructors_reject(&file, &message);
-    assert_eq!(migrate_to_latest(&file.0), Err(Error::StorageMsg(message)));
-}
-
-#[test]
-fn empty_old_database_is_initialized_and_current_empty_database_is_unchanged() {
-    let file = TestFile::empty();
-    drop(Database::create(&file.0).unwrap());
-    assert_eq!(
-        migrate_to_latest(&file.0).unwrap(),
-        MigrationReport::default()
-    );
-    let after = snapshot(&file);
-    assert_eq!(after.version, Some(5));
-    assert_eq!(
-        migrate_to_latest(&file.0).unwrap(),
-        MigrationReport::default()
-    );
-    assert_eq!(snapshot(&file), after);
-    RedbStorage::new(&file.0).unwrap();
-}
-
-#[test]
-fn current_empty_database_does_not_need_a_schema_table() {
-    let file = TestFile::empty();
-    drop(RedbStorage::new(&file.0).unwrap());
-    let before = snapshot(&file);
-    assert_eq!(
-        migrate_to_latest(&file.0).unwrap(),
-        MigrationReport::default()
-    );
-    assert_eq!(snapshot(&file), before);
-}
-
-#[test]
-fn v4_table_name_with_slash_is_rejected_without_changes() {
-    let file = TestFile::empty();
-    let schema = Schema::from_ddl(r#"CREATE TABLE "a/b" (n INT)"#).unwrap();
-    let source = Snapshot {
-        version: Some(4),
-        schemas: BTreeMap::from([("a/b".into(), bincode::serialize(&schema).unwrap())]),
-        rows: BTreeMap::from([(
-            "a/b".into(),
-            vec![(
-                Key::I64(1).to_cmp_be_bytes().unwrap(),
-                bincode::serialize(&(Key::I64(1), vec![Value::I64(10)])).unwrap(),
-            )],
-        )]),
-    };
-    write_database(&file, true, &source);
-
-    assert_eq!(
-        migrate_to_latest(&file.0),
-        Err(Error::StorageMsg(
-            "[RedbStorage] cannot migrate to v5: table name 'a/b' contains '/'; rename it with a v4-compatible version before retrying".into(),
-        ))
-    );
-    assert_eq!(snapshot(&file), source);
-}
-
-#[test]
-fn schema_table_type_error_does_not_advance_the_version() {
-    for version in [4, 5] {
-        let file = TestFile::empty();
-        let db = Database::create(&file.0).unwrap();
-        let txn = db.begin_write().unwrap();
-        txn.open_table(META)
-            .unwrap()
-            .insert(VERSION_KEY, &version)
-            .unwrap();
-        txn.open_table(TableDefinition::<&[u8], Vec<u8>>::new("__SCHEMA__"))
-            .unwrap()
-            .insert(b"Foo".as_slice(), vec![1])
-            .unwrap();
-        txn.commit().unwrap();
-        let message = db
-            .begin_read()
-            .unwrap()
-            .open_table(SCHEMAS)
-            .unwrap_err()
-            .to_string();
-        drop(db);
-        assert_eq!(migrate_to_latest(&file.0), Err(Error::StorageMsg(message)));
-
-        let db = Database::open(&file.0).unwrap();
-        assert_eq!(
-            db.begin_read()
-                .unwrap()
-                .open_table(META)
-                .unwrap()
-                .get(VERSION_KEY)
-                .unwrap()
-                .unwrap()
-                .value(),
-            version
-        );
-    }
+    assert!(fs::read(&file.0).unwrap() == before);
 }

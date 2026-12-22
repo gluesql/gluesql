@@ -32,8 +32,18 @@ impl RedbStorage {
         StorageCore::new(filename).map(Self).map_err(Into::into)
     }
 
+    /// Accepts an already open v6 database. The caller must check the storage
+    /// format before opening an existing backend for writing. Opening a v5
+    /// file with redb 5 can prevent older versions from reopening it.
     pub fn from_database(db: Database) -> Result<Self> {
         StorageCore::from_database(db).map(Self).map_err(Into::into)
+    }
+
+    /// Rolls back any active transaction and closes the database.
+    ///
+    /// This consumes the storage and reports errors from rollback or close.
+    pub fn close(self) -> Result<()> {
+        self.0.close().map_err(Into::into)
     }
 }
 

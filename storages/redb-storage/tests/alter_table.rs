@@ -111,3 +111,60 @@ fn cascade_metadata_and_child_rows_survive_reopening() {
         }])
     );
 }
+
+#[test]
+fn replacing_a_table_in_one_transaction_preserves_page_checksums() {
+    let file = TestFile::empty();
+    let mut glue = Glue::new(RedbStorage::new(&file.0).unwrap());
+
+    // Span multiple leaf pages. A normal read alone can miss unfinalized
+    // checksums after renaming a freshly written table (redb #1126).
+    glue.execute(
+        "CREATE TABLE Items (id INT PRIMARY KEY);
+         INSERT INTO Items SELECT N FROM SERIES(256);
+         BEGIN;
+         CREATE TABLE Replacement (id INT PRIMARY KEY);
+         INSERT INTO Replacement SELECT id FROM Items;
+         DROP TABLE Items;
+         ALTER TABLE Replacement RENAME TO Items;
+         COMMIT;",
+    )
+    .unwrap();
+    drop(glue);
+
+    let mut reopened = Glue::new(RedbStorage::new(&file.0).unwrap());
+    assert_eq!(
+        reopened
+            .execute("SELECT id FROM Items ORDER BY id")
+            .unwrap(),
+        vec![Payload::Select {
+            labels: vec!["id".into()],
+            rows: (1..=256).map(|id| vec![Value::I64(id)]).collect(),
+        }]
+    );
+    drop(reopened);
+
+    file.assert_integrity();
+}
+
+#[test]
+fn dropping_a_freshly_written_table_releases_its_pages() {
+    let file = TestFile::empty();
+    let mut glue = Glue::new(RedbStorage::new(&file.0).unwrap());
+
+    glue.execute(
+        "BEGIN;
+         CREATE TABLE Scratch (id INT PRIMARY KEY);
+         INSERT INTO Scratch SELECT N FROM SERIES(256);
+         DROP TABLE Scratch;
+         COMMIT;",
+    )
+    .unwrap();
+    drop(glue);
+
+    let storage = RedbStorage::new(&file.0).unwrap();
+    assert_eq!(storage.fetch_schema("Scratch").unwrap(), None);
+    drop(storage);
+
+    file.assert_integrity();
+}

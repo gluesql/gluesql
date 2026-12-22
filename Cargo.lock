@@ -1643,6 +1643,7 @@ dependencies = [
  "redb",
  "rust_decimal",
  "serde",
+ "tempfile",
  "thiserror 2.0.3",
  "uuid",
 ]
@@ -3352,9 +3353,9 @@ dependencies = [
 
 [[package]]
 name = "redb"
-version = "2.6.0"
+version = "5.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cef6a6d3a65ea334d6cdfb31fa2525c20184b7aa7bd1ad1e2e37502610d4609f"
+checksum = "ef6032b210f6fbd634cb44e40f960d25b7b48f93f7e6a7d4b4e30692f5c7717c"
 dependencies = [
  "libc",
 ]

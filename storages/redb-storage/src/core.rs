@@ -4,20 +4,22 @@ mod index;
 use {
     super::{
         error::StorageError,
-        migration::{ensure_storage_format_version_supported, initialize_storage_format_version},
+        migration::{ensure_current_version, open_database},
     },
     bincode::{deserialize, serialize},
     gluesql_core::data::{Key, Schema, Value},
     redb::{
-        Builder, Database, MultimapTableHandle, ReadableTable, TableDefinition, WriteTransaction,
+        Database, MultimapTableHandle, ReadableDatabase, ReadableTable, TableDefinition,
+        WriteTransaction,
     },
     std::{collections::HashSet, path::Path},
     uuid::Uuid,
 };
 
-pub(super) const SCHEMA_TABLE_NAME: &str = "__SCHEMA__";
+const SCHEMA_TABLE_NAME: &str = "__SCHEMA__";
 pub(super) const STORAGE_META_TABLE_NAME: &str = "__GLUESQL_META__";
-const SCHEMA_TABLE: TableDefinition<&str, Vec<u8>> = TableDefinition::new(SCHEMA_TABLE_NAME);
+pub(super) const SCHEMA_TABLE: TableDefinition<&str, Vec<u8>> =
+    TableDefinition::new(SCHEMA_TABLE_NAME);
 
 type Result<T> = std::result::Result<T, StorageError>;
 type RedbRowIter<'a> = Box<dyn Iterator<Item = Result<(Key, Vec<Value>)>> + 'a>;
@@ -37,18 +39,7 @@ pub struct StorageCore {
 
 impl StorageCore {
     pub fn new<P: AsRef<Path>>(filename: P) -> Result<Self> {
-        let path = filename.as_ref();
-        let db = if path.exists() {
-            let db = Database::open(path)?;
-            ensure_storage_format_version_supported(&db)?;
-            db
-        } else {
-            let db = Builder::new()
-                .create_with_file_format_v3(true)
-                .create(path)?;
-            initialize_storage_format_version(&db)?;
-            db
-        };
+        let db = open_database(filename.as_ref())?;
 
         Ok(Self {
             db,
@@ -57,12 +48,19 @@ impl StorageCore {
     }
 
     pub fn from_database(db: Database) -> Result<Self> {
-        ensure_storage_format_version_supported(&db)?;
+        ensure_current_version(&db)?;
 
         Ok(Self {
             db,
             state: TransactionState::None,
         })
+    }
+
+    pub(super) fn close(mut self) -> Result<()> {
+        self.rollback()?;
+        self.db.close()?;
+
+        Ok(())
     }
 
     fn data_table_def(table_name: &str) -> Result<TableDefinition<'_, &'static [u8], Vec<u8>>> {
@@ -182,7 +180,7 @@ impl StorageCore {
         let table_def = Self::data_table_def(table_name)?;
         let table = read_txn.open_table(table_def)?;
 
-        let rows = table.range::<&[u8]>(..)?.map(|entry| -> Result<_> {
+        let rows = table.range_owned(..)?.map(|entry| -> Result<_> {
             let value = entry?.1.value();
             let (key, row): (Key, Vec<Value>) = deserialize(&value)?;
 

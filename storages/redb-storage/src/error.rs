@@ -42,8 +42,16 @@ pub enum StorageError {
     #[error(transparent)]
     Glue(#[from] Error),
 
+    #[error(
+        "[RedbStorage] unsupported redb file format v2. Use the GlueSQL 0.21.0 CLI on a copy of a GlueSQL 0.19 file first"
+    )]
+    UnsupportedRedbFileFormatV2,
+
     #[error(transparent)]
-    RedbDatabase(#[from] redb::DatabaseError),
+    RedbDatabase(redb::DatabaseError),
+
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
 
     #[error(transparent)]
     RedbStorage(#[from] redb::StorageError),
@@ -58,9 +66,6 @@ pub enum StorageError {
     RedbCommit(#[from] redb::CommitError),
 
     #[error(transparent)]
-    RedbUpgrade(#[from] redb::UpgradeError),
-
-    #[error(transparent)]
     Bincode(#[from] bincode::Error),
 }
 
@@ -70,6 +75,15 @@ impl From<StorageError> for Error {
             StorageError::AlterTable(e) => e.into(),
             StorageError::Index(e) => e.into(),
             e => Error::StorageMsg(e.to_string()),
+        }
+    }
+}
+
+impl From<redb::DatabaseError> for StorageError {
+    fn from(error: redb::DatabaseError) -> Self {
+        match error {
+            redb::DatabaseError::UpgradeRequired(2) => Self::UnsupportedRedbFileFormatV2,
+            error => Self::RedbDatabase(error),
         }
     }
 }

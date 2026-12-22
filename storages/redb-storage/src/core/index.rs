@@ -11,11 +11,16 @@ use {
         plan::ExprPlan,
         store::IndexError,
     },
-    redb::{MultimapRange, MultimapTableDefinition, ReadableMultimapTable, ReadableTable},
-    std::{iter, ops::Bound},
+    redb::{
+        AccessGuard, MultimapTableDefinition, OwnedAccessGuard, ReadableDatabase,
+        ReadableMultimapTable, ReadableTable,
+    },
+    std::{
+        iter,
+        ops::Bound::{self, Excluded, Included, Unbounded},
+    },
 };
 
-type IndexBounds = (Bound<Vec<u8>>, Bound<Vec<u8>>);
 pub(super) type IndexTableDefinition<'a> =
     MultimapTableDefinition<'a, &'static [u8], &'static [u8]>;
 
@@ -95,11 +100,15 @@ impl StorageCore {
     ) -> Result<RedbRowIter<'a>> {
         let data_def = Self::data_table_def(table_name)?;
         let name = index_table_name(table_name, index_name);
-        let (lower, upper) = index_bounds(cmp_value)?;
-        let bounds = (
-            lower.as_ref().map(Vec::as_slice),
-            upper.as_ref().map(Vec::as_slice),
-        );
+
+        let key;
+        let scan = match cmp_value {
+            Some((op, value)) => {
+                key = value.to_cmp_be_bytes()?;
+                IndexScan::new(op, &key)
+            }
+            None => IndexScan::Range((Unbounded, Unbounded)),
+        };
 
         if let TransactionState::Active {
             autocommit: false,
@@ -108,15 +117,32 @@ impl StorageCore {
         {
             let index = txn.open_multimap_table(IndexTableDefinition::new(&name))?;
             let data = txn.open_table(data_def)?;
-            let rows = indexed_rows(index.range::<&[u8]>(bounds)?, data, asc)
-                .collect::<Result<Vec<_>>>()?;
+
+            // Both iterators borrow the write table and must finish before it closes.
+            let fetch = |key: redb::Result<AccessGuard<&[u8]>>| indexed_row(&data, key?.value());
+            let rows = match scan {
+                IndexScan::Equal(key) => index.get(key)?.map(fetch).collect::<Result<Vec<_>>>()?,
+                IndexScan::Range(bounds) => index_keys(index.range(bounds)?, asc)
+                    .map(fetch)
+                    .collect::<Result<Vec<_>>>()?,
+            };
+
             return Ok(Box::new(rows.into_iter().map(Ok)));
         }
 
         let txn = self.db.begin_read()?;
         let index = txn.open_multimap_table(IndexTableDefinition::new(&name))?;
         let data = txn.open_table(data_def)?;
-        Ok(indexed_rows(index.range::<&[u8]>(bounds)?, data, asc))
+
+        let fetch =
+            move |key: redb::Result<OwnedAccessGuard<&[u8]>>| indexed_row(&data, key?.value());
+        match scan {
+            IndexScan::Equal(key) => Ok(Box::new(index.get_owned(key)?.map(fetch))),
+            IndexScan::Range(bounds) => {
+                let keys = index_keys(index.range_owned(bounds)?, asc);
+                Ok(Box::new(keys.map(fetch)))
+            }
+        }
     }
 }
 
@@ -138,50 +164,60 @@ fn evaluate_index_key(expr: &ExprPlan, columns: &[String], row: &[Value]) -> Res
     Ok(value.to_cmp_be_bytes()?)
 }
 
-fn index_bounds(cmp_value: Option<(&IndexOperator, Value)>) -> Result<IndexBounds> {
-    use Bound::{Excluded, Included, Unbounded};
-
-    let Some((op, value)) = cmp_value else {
-        return Ok((Unbounded, Unbounded));
-    };
-    let key = value.to_cmp_be_bytes()?;
-    Ok(match op {
-        IndexOperator::Eq => (Included(key.clone()), Included(key)),
-        IndexOperator::Gt => (Excluded(key), Unbounded),
-        IndexOperator::GtEq => (Included(key), Unbounded),
-        IndexOperator::Lt => (Unbounded, Excluded(key)),
-        IndexOperator::LtEq => (Unbounded, Included(key)),
-    })
+enum IndexScan<'a> {
+    Equal(&'a [u8]),
+    Range((Bound<&'a [u8]>, Bound<&'a [u8]>)),
 }
 
-fn indexed_rows<'a>(
-    mut range: MultimapRange<'a, &'static [u8], &'static [u8]>,
-    data: impl ReadableTable<&'static [u8], Vec<u8>> + 'a,
+impl<'a> IndexScan<'a> {
+    fn new(op: &IndexOperator, key: &'a [u8]) -> Self {
+        match op {
+            IndexOperator::Eq => Self::Equal(key),
+            IndexOperator::Gt => Self::Range((Excluded(key), Unbounded)),
+            IndexOperator::GtEq => Self::Range((Included(key), Unbounded)),
+            IndexOperator::Lt => Self::Range((Unbounded, Excluded(key))),
+            IndexOperator::LtEq => Self::Range((Unbounded, Included(key))),
+        }
+    }
+}
+
+// Reverse the index range for DESC, keeping row keys in order within each value.
+fn index_keys<IndexKey, RowKeys, RowKey>(
+    mut range: impl DoubleEndedIterator<Item = redb::Result<(IndexKey, RowKeys)>>,
     asc: Option<bool>,
-) -> RedbRowIter<'a> {
-    let mut keys: Option<redb::MultimapValue<'a, &'static [u8]>> = None;
-    Box::new(iter::from_fn(move || {
+) -> impl Iterator<Item = redb::Result<RowKey>>
+where
+    RowKeys: Iterator<Item = redb::Result<RowKey>>,
+{
+    let mut keys: Option<RowKeys> = None;
+
+    iter::from_fn(move || {
         loop {
-            if let Some(keys) = &mut keys
-                && let Some(key) = keys.next()
-            {
-                return Some((|| {
-                    let key = key?;
-                    let payload = data
-                        .get(key.value())?
-                        .ok_or(IndexError::ConflictOnEmptyIndexValueScan)?;
-                    Ok(deserialize(&payload.value())?)
-                })());
+            if let Some(key) = keys.as_mut().and_then(Iterator::next) {
+                return Some(key);
             }
+
             let entry = if asc == Some(false) {
                 range.next_back()
             } else {
                 range.next()
             }?;
+
             match entry {
-                Ok((_, values)) => keys = Some(values),
-                Err(error) => return Some(Err(error.into())),
+                Ok((_, row_keys)) => keys = Some(row_keys),
+                Err(error) => return Some(Err(error)),
             }
         }
-    }))
+    })
+}
+
+fn indexed_row(
+    data: &impl ReadableTable<&'static [u8], Vec<u8>>,
+    key: &[u8],
+) -> Result<(Key, Vec<Value>)> {
+    let payload = data
+        .get(key)?
+        .ok_or(IndexError::ConflictOnEmptyIndexValueScan)?;
+
+    Ok(deserialize(&payload.value())?)
 }

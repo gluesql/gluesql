@@ -1,6 +1,6 @@
 -- Input storage state: v1, no metadata table, (Key, DataRow) rows.
 -- Fixture source SHA: 3b26cb7aa39f9cb7ec5da36a62b2f4ab5f7b5b72
--- Historical source profile: v019; generator: ../generate.rs (see ../README.md).
+-- GlueSQL v0.19.0. See ../README.md for the historical writer.
 -- Dependencies: bincode 1.3.3; serde 1.0.205; chrono 0.4.38;
 -- rust_decimal 1.35.0 (serde-str); bigdecimal 0.4.10 (serde, string-only);
 -- redb 2.6.0; sqlparser 0.52.0; futures 0.3.30.
