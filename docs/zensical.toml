@@ -236,6 +236,7 @@ nav = [
       "storages/supported-storages/shared-memory-storage.md",
       "storages/supported-storages/slatedb-storage.md",
       "storages/supported-storages/sqlite-storage.md",
+      "storages/supported-storages/varaq-storage.md",
     ]},
     {"Developing Custom Storages" = [
       "storages/developing-custom-storages/intro.md",
