@@ -59,21 +59,23 @@ impl StoreMut for JsonStorage {
                 .map(|item| Ok(item?.1))
                 .chain(rows.into_iter().map(Ok))
                 .collect::<Result<Vec<_>>>()?;
+            let rows = Self::to_json_rows(&schema, rows)?;
 
             let file = File::create(&json_path).map_storage_err()?;
 
-            Self::write(&schema, rows, file, true)
+            Self::write(rows, file, true)
         } else {
             let schema = self
                 .fetch_schema(table_name)?
                 .map_storage_err(JsonStorageError::TableDoesNotExist)?;
+            let rows = Self::to_json_rows(&schema, rows)?;
 
             let file = OpenOptions::new()
                 .append(true)
                 .open(self.jsonl_path(&schema.table_name))
                 .map_storage_err()?;
 
-            Self::write(&schema, rows, file, false)
+            Self::write(rows, file, false)
         }
     }
 
@@ -153,6 +155,9 @@ where
 
 impl JsonStorage {
     fn rewrite(&mut self, schema: &Schema, rows: Vec<Vec<Value>>) -> Result<()> {
+        // Convert first: `File::create` empties the file, and a rejected row must not cost the stored ones
+        let rows = Self::to_json_rows(schema, rows)?;
+
         let json_path = self.json_path(&schema.table_name);
         let (path, is_json) = if json_path.exists() {
             (json_path, true)
@@ -163,11 +168,11 @@ impl JsonStorage {
         };
         let file = File::create(path).map_storage_err()?;
 
-        Self::write(schema, rows, file, is_json)
+        Self::write(rows, file, is_json)
     }
 
-    fn write(schema: &Schema, rows: Vec<Vec<Value>>, mut file: File, is_json: bool) -> Result<()> {
-        let rows = if let Some(column_defs) = &schema.column_defs {
+    fn to_json_rows(schema: &Schema, rows: Vec<Vec<Value>>) -> Result<Vec<JsonValue>> {
+        if let Some(column_defs) = &schema.column_defs {
             // Schema table: zip labels with values
             let labels = column_defs
                 .iter()
@@ -183,28 +188,28 @@ impl JsonStorage {
                         .collect::<Result<Map<String, JsonValue>>>()
                         .map(JsonValue::Object)
                 })
-                .collect::<Result<Vec<_>>>()?
+                .collect()
         } else {
-            // Schemaless table: extract Map from values[0]
+            // Schemaless table: each row is a single Map
             rows.into_iter()
                 .map(|values| {
-                    let map = values
-                        .into_iter()
-                        .next()
-                        .and_then(|v| match v {
-                            Value::Map(map) => Some(map),
-                            _ => None,
-                        })
-                        .unwrap_or_default();
+                    let mut values = values.into_iter();
+                    let map = match (values.next(), values.next()) {
+                        (Some(Value::Map(map)), None) => Some(map),
+                        _ => None,
+                    }
+                    .map_storage_err(JsonStorageError::UnexpectedNonMapRowForSchemalessTable)?;
 
                     map.into_iter()
                         .map(|(key, value)| Ok((key, value.try_into()?)))
                         .collect::<Result<Map<String, JsonValue>>>()
                         .map(JsonValue::Object)
                 })
-                .collect::<Result<Vec<_>>>()?
-        };
+                .collect()
+        }
+    }
 
+    fn write(rows: Vec<JsonValue>, mut file: File, is_json: bool) -> Result<()> {
         if is_json {
             let json_str = to_string_pretty(&JsonValue::Array(rows)).map_storage_err()?;
             file.write_all(json_str.as_bytes()).map_storage_err()?;
