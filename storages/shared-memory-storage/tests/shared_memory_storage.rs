@@ -22,6 +22,7 @@ impl Tester<SharedMemoryStorage> for SharedMemoryTester {
 generate_store_tests!(test, SharedMemoryTester);
 
 generate_alter_table_tests!(test, SharedMemoryTester);
+generate_drop_primary_key_tests!(test, SharedMemoryTester);
 
 macro_rules! exec {
     ($glue: ident $sql: literal) => {

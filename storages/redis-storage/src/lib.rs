@@ -21,6 +21,8 @@ use {
     std::{collections::BTreeMap, sync::Mutex},
 };
 
+const ROW_ID_KEY: &str = "globalkey";
+
 pub struct RedisStorage {
     pub namespace: String,
     pub conn: Mutex<Connection>,
@@ -460,7 +462,7 @@ impl StoreMut for RedisStorage {
             let k = {
                 let mut conn = self.conn.lock_err()?;
                 redis::cmd("INCR")
-                    .arg("globalkey")
+                    .arg(ROW_ID_KEY)
                     .query::<i64>(&mut *conn)
                     .map_err(|_| {
                         Error::StorageMsg("[RedisStorage] failed to execute INCR".to_owned())

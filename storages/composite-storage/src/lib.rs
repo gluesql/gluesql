@@ -7,8 +7,8 @@ mod transaction;
 use {
     gluesql_core::{
         data::Schema,
-        error::{Error, Result},
-        store::{GStore, GStoreMut, Metadata, NativeQuery, Planner, Store},
+        error::{AlterTableError, Error, Result},
+        store::{AlterTable, GStore, GStoreMut, Metadata, NativeQuery, Planner, Store},
     },
     std::collections::HashMap,
 };
@@ -84,7 +84,16 @@ impl CompositeStorage {
     }
 }
 
-impl gluesql_core::store::AlterTable for CompositeStorage {}
+impl AlterTable for CompositeStorage {
+    fn drop_column(&mut self, table_name: &str, column_name: &str, if_exists: bool) -> Result<()> {
+        if self.fetch_schema(table_name)?.is_none() {
+            return Err(AlterTableError::TableNotFound(table_name.to_owned()).into());
+        }
+
+        self.fetch_storage_mut(table_name)?
+            .drop_column(table_name, column_name, if_exists)
+    }
+}
 impl gluesql_core::store::Index for CompositeStorage {}
 impl gluesql_core::store::IndexMut for CompositeStorage {}
 impl Metadata for CompositeStorage {}
