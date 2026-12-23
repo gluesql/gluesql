@@ -4,6 +4,7 @@ use {
         BigDecimalExt, Tribool, Value,
         value::{parse_time, parse_timestamp, parse_uuid},
     },
+    bigdecimal::BigDecimal,
     chrono::NaiveDate,
     std::{
         borrow::Cow,
@@ -71,6 +72,11 @@ fn value_eq_with_literal(value: &Value, literal: &Evaluated<'_>) -> Tribool {
         }
         (Value::F32(l), Evaluated::Number(r)) => Tribool::from(r.to_f32().is_some_and(|r| *l == r)),
         (Value::F64(l), Evaluated::Number(r)) => Tribool::from(r.to_f64().is_some_and(|r| *l == r)),
+        (Value::Decimal(l), Evaluated::Number(r)) => {
+            let l = BigDecimal::new(l.mantissa().into(), i64::from(l.scale()));
+
+            Tribool::from(&l == r.as_ref())
+        }
         (Value::Str(l), Evaluated::Text(r)) => Tribool::from(l == r.as_ref()),
         (Value::Date(l), Evaluated::Text(r)) => match r.parse::<NaiveDate>() {
             Ok(r) => Tribool::from(l == &r),
@@ -111,6 +117,7 @@ mod tests {
         crate::data::{Value, value::parse_uuid},
         bigdecimal::BigDecimal,
         chrono::{NaiveDate, NaiveDateTime, NaiveTime},
+        rust_decimal::Decimal,
         std::{borrow::Cow, net::IpAddr, str::FromStr},
     };
 
@@ -149,6 +156,22 @@ mod tests {
             False,
             literal!(num: "1").evaluate_eq(&literal!(text: "foo"))
         );
+    }
+
+    #[test]
+    fn decimal_eq_with_number_literal() {
+        let eq = |mantissa: i64, scale: u32, number: &str| {
+            let number = Evaluated::Number(Cow::Owned(BigDecimal::from_str(number).unwrap()));
+
+            value_eq_with_literal(&Value::Decimal(Decimal::new(mantissa, scale)), &number)
+        };
+
+        assert_eq!(True, eq(15, 1, "1.5"));
+        assert_eq!(True, eq(200, 2, "2"));
+        assert_eq!(True, eq(-15, 1, "-1.50"));
+        assert_eq!(False, eq(15, 1, "1.51"));
+        // Larger than Decimal::MAX
+        assert_eq!(False, eq(15, 1, "100000000000000000000000000000"));
     }
 
     #[test]
