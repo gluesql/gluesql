@@ -1,7 +1,7 @@
 use {
     super::{
         ParamLiteral, TranslateError, data_type::translate_data_type, expr::translate_expr,
-        translate_object_name,
+        translate_foreign_key, translate_object_name,
     },
     crate::{
         ast::{AlterTableOperation, ColumnDef, ColumnUniqueOption, OperateFunctionArg},
@@ -10,7 +10,7 @@ use {
     sqlparser::ast::{
         AlterTableOperation as SqlAlterTableOperation, ColumnDef as SqlColumnDef,
         ColumnOption as SqlColumnOption, ColumnOptionDef as SqlColumnOptionDef,
-        OperateFunctionArg as SqlOperateFunctionArg,
+        OperateFunctionArg as SqlOperateFunctionArg, TableConstraint as SqlTableConstraint,
     },
 };
 
@@ -42,6 +42,25 @@ pub(crate) fn translate_alter_table_operation(
         SqlAlterTableOperation::RenameTable { table_name } => {
             Ok(AlterTableOperation::RenameTable {
                 table_name: translate_object_name(table_name)?,
+            })
+        }
+        SqlAlterTableOperation::AddConstraint(
+            constraint @ SqlTableConstraint::ForeignKey {
+                columns,
+                referred_columns,
+                ..
+            },
+        ) => {
+            // Only ALTER rejects multi column foreign keys here. The
+            // shared translate path also reads stored schemas, and
+            // rejecting there would make existing schema files with a
+            // multi column constraint unreadable.
+            if columns.len() > 1 || referred_columns.len() > 1 {
+                return Err(TranslateError::UnsupportedConstraint(constraint.to_string()).into());
+            }
+
+            Ok(AlterTableOperation::AddForeignKey {
+                foreign_key: translate_foreign_key(constraint)?,
             })
         }
         _ => Err(TranslateError::UnsupportedAlterTableOperation(
