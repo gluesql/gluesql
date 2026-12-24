@@ -54,6 +54,9 @@ pub enum IntervalError {
     #[error("parse supported only literal, expected: \"'1 1' DAY TO HOUR\", but got: {expr}", expr = expr.to_sql())]
     ParseSupportedOnlyLiteral { expr: Box<Expr> },
 
+    #[error("interval value has no leading field: {0}")]
+    MissingLeadingField(String),
+
     #[error("unreachable")]
     Unreachable,
 }
