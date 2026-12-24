@@ -125,6 +125,49 @@ SELECT
 -- | ---------- | ---------- | ---------- |
 -- | "potato"   | ""         | ""         |
 
+SELECT
+    TRIM(BOTH ' ' FROM ' a b ') AS both,
+    TRIM(LEADING ' ' FROM ' a b ') AS leading,
+    TRIM(TRAILING ' ' FROM ' a b ') AS trailing,
+    TRIM('x' FROM 'xaxbx') AS without_keyword
+-- @expect:
+-- | both: Str | leading: Str | trailing: Str | without_keyword: Str |
+-- | --------- | ------------ | ------------- | -------------------- |
+-- | "a b"     | "a b "       | " a b"        | "axb"                |
+
+SELECT
+    TRIM(BOTH LTRIM('  ab  ')) AS both,
+    TRIM(LEADING LTRIM('  ab  ')) AS leading,
+    TRIM(TRAILING LTRIM('  ab  ')) AS trailing
+-- @expect:
+-- | both: Str | leading: Str | trailing: Str |
+-- | --------- | ------------ | ------------- |
+-- | "ab"      | "ab  "       | "ab"          |
+
+SELECT
+    TRIM(BOTH 'é' FROM 'ééaéé') AS both,
+    TRIM(LEADING 'é' FROM 'ééaéé') AS leading,
+    TRIM(TRAILING 'é' FROM 'ééaéé') AS trailing
+-- @expect:
+-- | both: Str | leading: Str | trailing: Str |
+-- | --------- | ------------ | ------------- |
+-- | "a"       | "aéé"        | "ééa"         |
+
+SELECT
+    SUBSTR(LTRIM('  a'), 0, 1) AS before_text,
+    SUBSTR(TRIM(BOTH 'é' FROM 'é'), 0, 2) AS empty_text,
+    SUBSTR(RTRIM('a  '), 1, 3) AS after_text
+-- @expect:
+-- | before_text: Str | empty_text: Str | after_text: Str |
+-- | ---------------- | --------------- | --------------- |
+-- | ""               | ""              | "a"             |
+
+SELECT TRIM(CHR(9) || 'a' || CHR(9) || ' ') = CHR(9) || 'a' || CHR(9) AS keeps_tabs
+-- @expect:
+-- | keeps_tabs: Bool |
+-- | ---------------- |
+-- | true             |
+
 SELECT TRIM('1' FROM 1) AS test FROM Test
 -- @expect: error Evaluate.FunctionRequiresStringValue
 -- @json: "TRIM"
