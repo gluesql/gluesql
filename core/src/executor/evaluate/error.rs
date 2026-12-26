@@ -1,8 +1,5 @@
 use {
-    crate::{
-        ast::{BinaryOperator, DataType, ToSql},
-        plan::AggregateExprPlan,
-    },
+    crate::ast::{BinaryOperator, DataType, ToSql},
     serde::Serialize,
     std::fmt::Debug,
     thiserror::Error,
@@ -103,11 +100,11 @@ pub enum EvaluateError {
     #[error("row context is required for compound identifier evaluation: {alias}.{ident}")]
     CompoundIdentifierRequiresRowContext { alias: String, ident: String },
 
-    #[error("aggregate slot value missing: {0:?}")]
-    AggregateSlotValueMissing(Box<AggregateExprPlan>),
+    #[error("aggregate slot value missing: {0}")]
+    AggregateSlotValueMissing(usize),
 
-    #[error("aggregate expression requires planner binding: {0:?}")]
-    UnplannedAggregate(Box<AggregateExprPlan>),
+    #[error("aggregate expression requires planner binding: {0}")]
+    UnplannedAggregate(String),
 
     #[error("incompatible bit operation between {0} and {1}")]
     IncompatibleBitOperation(String, String),

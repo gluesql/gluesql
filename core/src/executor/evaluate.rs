@@ -139,16 +139,17 @@ where
 
             expr::unary_op(op, v)
         }
-        ExprPlan::Aggregate(aggr) => match aggregated
-            .as_ref()
-            .and_then(|aggregated| aggr.slot.and_then(|slot| aggregated.get(slot)))
-        {
-            Some(value) => Ok(Evaluated::Value(Cow::Owned(value.clone()))),
-            None if aggr.slot.is_none() => {
-                Err(EvaluateError::UnplannedAggregate(aggr.clone()).into())
-            }
-            None => Err(EvaluateError::AggregateSlotValueMissing(aggr.clone()).into()),
-        },
+        ExprPlan::Aggregate(aggr) => {
+            let slot = aggr
+                .slot
+                .ok_or_else(|| EvaluateError::UnplannedAggregate(aggr.func.to_string()))?;
+            let value = aggregated
+                .as_ref()
+                .and_then(|aggregated| aggregated.get(slot))
+                .ok_or(EvaluateError::AggregateSlotValueMissing(slot))?;
+
+            Ok(Evaluated::Value(Cow::Owned(value.clone())))
+        }
         ExprPlan::Function(func) => {
             evaluate_function(storage, stmt_context, context, aggregated, func)
         }
@@ -804,14 +805,14 @@ mod tests {
             panic!("expected aggregate expression");
         };
 
-        let expr = ExprPlan::Aggregate(Box::new(AggregateExprPlan::from((*aggregate).clone())));
+        let expr = ExprPlan::Aggregate(Box::new(AggregateExprPlan::from(*aggregate)));
         let result = evaluate_stateless(None, &expr);
+        let expected = Error::from(EvaluateError::UnplannedAggregate("COUNT".to_owned()));
 
+        assert_eq!(result, Err(expected));
         assert_eq!(
-            result,
-            Err(Error::from(EvaluateError::UnplannedAggregate(Box::new(
-                AggregateExprPlan::from(*aggregate)
-            ))))
+            result.unwrap_err().to_string(),
+            "evaluate: aggregate expression requires planner binding: COUNT"
         );
     }
 
@@ -823,24 +824,22 @@ mod tests {
             slot: Some(0),
         };
 
-        let expr = ExprPlan::Aggregate(Box::new(aggregate.clone()));
+        let expr = ExprPlan::Aggregate(Box::new(aggregate));
         let storage = MockStorage::default();
         let aggregated = Rc::new(AggregateValues::new(Vec::new()));
 
-        let result = evaluate(
-            &storage,
-            StatementContext::EMPTY,
-            None,
-            Some(&aggregated),
-            &expr,
-        );
+        for aggregated in [None, Some(&aggregated)] {
+            let result = evaluate(&storage, StatementContext::EMPTY, None, aggregated, &expr);
 
-        assert_eq!(
-            result,
-            Err(Error::from(EvaluateError::AggregateSlotValueMissing(
-                Box::new(aggregate)
-            )))
-        );
+            assert_eq!(
+                result,
+                Err(Error::from(EvaluateError::AggregateSlotValueMissing(0)))
+            );
+            assert_eq!(
+                result.unwrap_err().to_string(),
+                "evaluate: aggregate slot value missing: 0"
+            );
+        }
     }
 
     #[test]
