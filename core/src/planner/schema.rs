@@ -81,6 +81,14 @@ pub fn plan_schema_map<T: Store + ?Sized>(
         StatementPlanKind::AlterTable { name, operation } => {
             dependencies.names.insert(name.clone());
 
+            if let AlterTableOperationPlan::AddForeignKey { foreign_key } = operation
+                && &foreign_key.referenced_table_name != name
+            {
+                dependencies
+                    .names
+                    .insert(foreign_key.referenced_table_name.clone());
+            }
+
             if matches!(
                 operation,
                 AlterTableOperationPlan::RenameColumn { .. }
@@ -233,6 +241,14 @@ mod tests {
         test("SHOW COLUMNS FROM Foo", &["Foo"]);
         test("ALTER TABLE Foo ADD COLUMN n INT", &["Foo"]);
         test("ALTER TABLE Foo RENAME TO Renamed", &["Foo"]);
+        test(
+            "ALTER TABLE Bar ADD CONSTRAINT bar_foo_fk FOREIGN KEY (name) REFERENCES Foo(id)",
+            &["Bar", "Foo"],
+        );
+        test(
+            "ALTER TABLE Foo ADD CONSTRAINT foo_self_fk FOREIGN KEY (id) REFERENCES Foo(id)",
+            &["Foo"],
+        );
     }
 
     #[test]

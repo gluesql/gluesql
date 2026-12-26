@@ -1,5 +1,5 @@
 use {
-    super::{DataType, Expr},
+    super::{DataType, Expr, ForeignKey},
     crate::ast::ToSql,
     serde::{Deserialize, Serialize},
 };
@@ -20,6 +20,8 @@ pub enum AlterTableOperation {
     },
     /// `RENAME TO <table_name>`
     RenameTable { table_name: String },
+    /// `ADD [ CONSTRAINT <name> ] FOREIGN KEY ...`
+    AddForeignKey { foreign_key: ForeignKey },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]

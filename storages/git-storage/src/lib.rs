@@ -7,6 +7,7 @@ mod store_mut;
 pub use command_ext::CommandExt;
 use {
     gluesql_core::{
+        data::Schema,
         error::{Error, Result},
         store::{
             AlterTable, CustomFunction, CustomFunctionMut, Index, IndexMut, Metadata, NativeQuery,
@@ -155,7 +156,20 @@ impl<T, E: ToString> ResultExt<T, E> for std::result::Result<T, E> {
     }
 }
 
-impl AlterTable for GitStorage {}
+impl AlterTable for GitStorage {
+    fn insert_schema_with_foreign_key(&mut self, schema: &Schema) -> Result<()> {
+        match &mut self.storage_base {
+            StorageBase::File(storage) => storage.insert_schema_with_foreign_key(schema)?,
+            StorageBase::Csv(storage) => storage.insert_schema_with_foreign_key(schema)?,
+            StorageBase::Json(storage) => storage.insert_schema_with_foreign_key(schema)?,
+        }
+
+        self.add_and_commit(&format!(
+            "[GitStorage::insert_schema_with_foreign_key] {}",
+            schema.table_name
+        ))
+    }
+}
 impl Index for GitStorage {}
 impl IndexMut for GitStorage {}
 impl Transaction for GitStorage {}
