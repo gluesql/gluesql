@@ -21,6 +21,7 @@ The function returns a string which is the concatenation of the input string rep
 
 - If the parameters are not in the correct format, a `TranslateError::FunctionArgsLengthNotMatching` error will be returned. This function requires exactly two arguments.
 - If either `string` or `number` are not string values, a `EvaluateError::FunctionRequiresStringValue` error will be returned.
+- If the `number` argument is negative, a `EvaluateError::FunctionRequiresUSizeValue` error will be returned.
 
 ## Examples
 
