@@ -173,3 +173,59 @@ SELECT name FROM Item WHERE name = 'Amelia' AND name ILIKE 10
 --     "I64": 10
 --   }
 -- }
+
+CREATE TABLE EscapeTest (id INTEGER, name TEXT);
+-- @expect: ok
+
+INSERT INTO EscapeTest VALUES (1, 'GLUE+SQL'), (2, 'GLUE_SQL'), (3, NULL);
+-- @expect: ok
+
+-- @name: an unescaped underscore matches both non-null names
+SELECT id FROM EscapeTest WHERE name LIKE 'GLUE_SQL' ORDER BY id;
+-- @expect:
+-- | id: I64 |
+-- | ------- |
+-- | 1       |
+-- | 2       |
+
+-- @name: an escaped underscore matches only the literal underscore
+SELECT id FROM EscapeTest WHERE name LIKE 'GLUE#_SQL' ESCAPE '#';
+-- @expect:
+-- | id: I64 |
+-- | ------- |
+-- | 2       |
+
+-- @name: negation excludes the literal match and preserves NULL
+SELECT id FROM EscapeTest WHERE name NOT LIKE 'GLUE#_SQL' ESCAPE '#';
+-- @expect:
+-- | id: I64 |
+-- | ------- |
+-- | 1       |
+
+-- @name: ILIKE honors ESCAPE when comparing a column to a literal
+SELECT id FROM EscapeTest WHERE name ILIKE 'glue#_sql' ESCAPE '#';
+-- @expect:
+-- | id: I64 |
+-- | ------- |
+-- | 2       |
+
+-- @name: escaped percent, escape marker, empty marker and negated ILIKE
+VALUES
+    ('100%' LIKE '100#%' ESCAPE '#'),
+    ('1001' LIKE '100#%' ESCAPE '#'),
+    ('a#b' LIKE 'a##b' ESCAPE '#'),
+    ('x+' LIKE 'x_' ESCAPE ''),
+    ('X+' NOT ILIKE 'x_' ESCAPE 'X');
+-- @expect:
+-- | column1: Bool |
+-- | ------------- |
+-- | true          |
+-- | false         |
+-- | true          |
+-- | true          |
+-- | false         |
+
+-- @name: multiple escape characters are rejected during translation
+SELECT id FROM EscapeTest WHERE name LIKE 'GLUE_SQL' ESCAPE '##';
+-- @expect: error Translate.InvalidEscapeString
+-- @json: "##"

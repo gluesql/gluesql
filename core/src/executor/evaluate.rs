@@ -227,10 +227,11 @@ where
             expr,
             negated,
             pattern,
+            escape,
         } => {
             let target = eval(expr)?;
             let pattern = eval(pattern)?;
-            let evaluated = target.like(pattern, true)?;
+            let evaluated = target.like_with_escape(pattern, true, *escape)?;
 
             Ok(match negated {
                 true => {
@@ -245,10 +246,11 @@ where
             expr,
             negated,
             pattern,
+            escape,
         } => {
             let target = eval(expr)?;
             let pattern = eval(pattern)?;
-            let evaluated = target.like(pattern, false)?;
+            let evaluated = target.like_with_escape(pattern, false, *escape)?;
 
             Ok(match negated {
                 true => {

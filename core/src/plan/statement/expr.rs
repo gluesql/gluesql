@@ -36,11 +36,13 @@ pub enum ExprPlan {
         expr: Box<ExprPlan>,
         negated: bool,
         pattern: Box<ExprPlan>,
+        escape: Option<char>,
     },
     ILike {
         expr: Box<ExprPlan>,
         negated: bool,
         pattern: Box<ExprPlan>,
+        escape: Option<char>,
     },
     Regex {
         expr: Box<ExprPlan>,
@@ -164,6 +166,7 @@ impl From<ast::Expr> for ExprPlan {
                 expr: Box::new((*expr).into()),
                 negated,
                 pattern: Box::new((*pattern).into()),
+                escape: None,
             },
             ast::Expr::ILike {
                 expr,
@@ -173,7 +176,34 @@ impl From<ast::Expr> for ExprPlan {
                 expr: Box::new((*expr).into()),
                 negated,
                 pattern: Box::new((*pattern).into()),
+                escape: None,
             },
+            ast::Expr::EscapedLike {
+                expr,
+                negated,
+                pattern,
+                case_sensitive,
+                escape,
+            } => {
+                let expr = Box::new((*expr).into());
+                let pattern = Box::new((*pattern).into());
+                let escape = Some(escape);
+                if case_sensitive {
+                    Self::Like {
+                        expr,
+                        negated,
+                        pattern,
+                        escape,
+                    }
+                } else {
+                    Self::ILike {
+                        expr,
+                        negated,
+                        pattern,
+                        escape,
+                    }
+                }
+            }
             ast::Expr::Regex {
                 expr,
                 negated,

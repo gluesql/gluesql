@@ -89,6 +89,14 @@ pub enum Expr {
     Array {
         elem: Vec<Expr>,
     },
+    // Appended to preserve the stored tags and layouts of existing expressions.
+    EscapedLike {
+        expr: Box<Expr>,
+        negated: bool,
+        pattern: Box<Expr>,
+        case_sensitive: bool,
+        escape: char,
+    },
 }
 
 impl ToSql for Expr {
@@ -187,6 +195,22 @@ impl Expr {
                     true => format!("{expr} NOT ILIKE {pattern}"),
                     false => format!("{expr} ILIKE {pattern}"),
                 }
+            }
+            Expr::EscapedLike {
+                expr,
+                negated,
+                pattern,
+                case_sensitive,
+                escape,
+            } => {
+                let op = if *case_sensitive { "LIKE" } else { "ILIKE" };
+                let negation = if *negated { "NOT " } else { "" };
+                let escaped = escape.to_string().replace('\'', "''");
+                format!(
+                    "{} {negation}{op} {} ESCAPE '{escaped}'",
+                    expr.to_sql_with(quoted),
+                    pattern.to_sql_with(quoted)
+                )
             }
             Expr::Regex {
                 expr,

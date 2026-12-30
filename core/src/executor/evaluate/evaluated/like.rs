@@ -1,7 +1,7 @@
 use {
     super::Evaluated,
     crate::{
-        data::{StringExt, Value},
+        data::{Value, like_with_escape},
         executor::evaluate::error::EvaluateError,
         result::Result,
     },
@@ -10,10 +10,24 @@ use {
 
 impl<'a> Evaluated<'a> {
     pub fn like(&self, other: Evaluated<'a>, case_sensitive: bool) -> Result<Evaluated<'a>> {
+        self.like_with_escape(other, case_sensitive, None)
+    }
+
+    pub(in crate::executor::evaluate) fn like_with_escape(
+        &self,
+        other: Evaluated<'a>,
+        case_sensitive: bool,
+        escape: Option<char>,
+    ) -> Result<Evaluated<'a>> {
         let evaluated = match (self, other) {
-            (Evaluated::Text(lhs), Evaluated::Text(rhs)) => Evaluated::Value(Cow::Owned(
-                Value::Bool(lhs.as_ref().like(rhs.as_ref(), case_sensitive)?),
-            )),
+            (Evaluated::Text(lhs), Evaluated::Text(rhs)) => {
+                Evaluated::Value(Cow::Owned(Value::Bool(like_with_escape(
+                    lhs.as_ref(),
+                    rhs.as_ref(),
+                    case_sensitive,
+                    escape,
+                )?)))
+            }
             (
                 left @ (Evaluated::Number(_) | Evaluated::Text(_)),
                 right @ (Evaluated::Number(_) | Evaluated::Text(_)),
@@ -27,31 +41,43 @@ impl<'a> Evaluated<'a> {
             }
             (literal @ (Evaluated::Number(_) | Evaluated::Text(_)), Evaluated::Value(r)) => {
                 Evaluated::Value(Cow::Owned(
-                    Value::try_from(literal.clone())?.like(r.as_ref(), case_sensitive)?,
+                    Value::try_from(literal.clone())?.like_with_escape(
+                        r.as_ref(),
+                        case_sensitive,
+                        escape,
+                    )?,
                 ))
             }
             (Evaluated::Value(l), literal @ (Evaluated::Number(_) | Evaluated::Text(_))) => {
-                Evaluated::Value(Cow::Owned(
-                    l.as_ref()
-                        .like(&Value::try_from(literal.clone())?, case_sensitive)?,
-                ))
+                Evaluated::Value(Cow::Owned(l.as_ref().like_with_escape(
+                    &Value::try_from(literal.clone())?,
+                    case_sensitive,
+                    escape,
+                )?))
             }
-            (Evaluated::Value(l), Evaluated::Value(r)) => {
-                Evaluated::Value(Cow::Owned(l.as_ref().like(r.as_ref(), case_sensitive)?))
-            }
+            (Evaluated::Value(l), Evaluated::Value(r)) => Evaluated::Value(Cow::Owned(
+                l.as_ref()
+                    .like_with_escape(r.as_ref(), case_sensitive, escape)?,
+            )),
             (
                 literal @ (Evaluated::Number(_) | Evaluated::Text(_)),
                 Evaluated::StrSlice { source, range },
             ) => Evaluated::Value(Cow::Owned(
-                Value::try_from(literal.clone())?
-                    .like(&Value::Str(source[range].to_owned()), case_sensitive)?,
+                Value::try_from(literal.clone())?.like_with_escape(
+                    &Value::Str(source[range].to_owned()),
+                    case_sensitive,
+                    escape,
+                )?,
             )),
             (
                 Evaluated::StrSlice { source, range },
                 literal @ (Evaluated::Number(_) | Evaluated::Text(_)),
             ) => Evaluated::Value(Cow::Owned(
-                Value::Str(source[range.clone()].to_owned())
-                    .like(&Value::try_from(literal.clone())?, case_sensitive)?,
+                Value::Str(source[range.clone()].to_owned()).like_with_escape(
+                    &Value::try_from(literal.clone())?,
+                    case_sensitive,
+                    escape,
+                )?,
             )),
             (
                 Evaluated::StrSlice {
@@ -63,20 +89,27 @@ impl<'a> Evaluated<'a> {
                     range: br,
                 },
             ) => Evaluated::Value(Cow::Owned(
-                Value::Str(a[ar.clone()].to_owned())
-                    .like(&Value::Str(b[br].to_owned()), case_sensitive)?,
+                Value::Str(a[ar.clone()].to_owned()).like_with_escape(
+                    &Value::Str(b[br].to_owned()),
+                    case_sensitive,
+                    escape,
+                )?,
             )),
             (Evaluated::StrSlice { source, range }, Evaluated::Value(r)) => {
                 Evaluated::Value(Cow::Owned(
-                    Value::Str(source[range.clone()].to_owned())
-                        .like(r.as_ref(), case_sensitive)?,
+                    Value::Str(source[range.clone()].to_owned()).like_with_escape(
+                        r.as_ref(),
+                        case_sensitive,
+                        escape,
+                    )?,
                 ))
             }
             (Evaluated::Value(l), Evaluated::StrSlice { source, range }) => {
-                Evaluated::Value(Cow::Owned(
-                    l.as_ref()
-                        .like(&Value::Str(source[range].to_owned()), case_sensitive)?,
-                ))
+                Evaluated::Value(Cow::Owned(l.as_ref().like_with_escape(
+                    &Value::Str(source[range].to_owned()),
+                    case_sensitive,
+                    escape,
+                )?))
             }
         };
 

@@ -175,6 +175,13 @@ enum_layout! {
         Array {
             elem: Vec<Expr>,
         },
+        EscapedLike {
+            expr: Box<Expr>,
+            negated: bool,
+            pattern: Box<Expr>,
+            case_sensitive: bool,
+            escape: char,
+        },
     }
 }
 

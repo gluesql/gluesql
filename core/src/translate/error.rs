@@ -379,6 +379,9 @@ pub enum TranslateError {
     #[error("unsupported expr: {0}")]
     UnsupportedExpr(String),
 
+    #[error("invalid escape string in LIKE pattern: {0} (expected a single character)")]
+    InvalidEscapeString(String),
+
     #[error("unsupported data type: {0}")]
     UnsupportedDataType(String),
 
