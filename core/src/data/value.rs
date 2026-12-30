@@ -1,5 +1,5 @@
 use {
-    super::{Interval, Key, StringExt},
+    super::{Interval, Key, StringExt, like_with_escape},
     crate::{
         ast::{DataType, DateTimeField},
         data::{Tribool, point::Point},
@@ -698,10 +698,19 @@ impl Value {
     }
 
     pub fn like(&self, other: &Value, case_sensitive: bool) -> Result<Value> {
+        self.like_with_escape(other, case_sensitive, None)
+    }
+
+    pub(crate) fn like_with_escape(
+        &self,
+        other: &Value,
+        case_sensitive: bool,
+        escape: Option<char>,
+    ) -> Result<Value> {
         use Value::*;
 
         match (self, other) {
-            (Str(a), Str(b)) => a.like(b, case_sensitive).map(Bool),
+            (Str(a), Str(b)) => like_with_escape(a, b, case_sensitive, escape).map(Bool),
             (Null, Str(_) | Null) | (Str(_), Null) => Ok(Null),
             _ => Err(ValueError::LikeOnNonString {
                 base: self.clone(),

@@ -163,6 +163,7 @@ impl ExprNode<'_> {
                     expr,
                     negated,
                     pattern,
+                    escape: None,
                 })
             }
             ExprNode::ILike {
@@ -177,6 +178,7 @@ impl ExprNode<'_> {
                     expr,
                     negated,
                     pattern,
+                    escape: None,
                 })
             }
             ExprNode::Regex {

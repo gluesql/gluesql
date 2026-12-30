@@ -82,24 +82,40 @@ pub fn translate_expr(sql_expr: &SqlExpr, params: &[ParamLiteral]) -> Result<Exp
             expr,
             negated,
             pattern,
-            escape_char: None,
+            escape_char,
             ..
-        } => Ok(Expr::Like {
-            expr: translate_expr(expr, params).map(Box::new)?,
-            negated: *negated,
-            pattern: translate_expr(pattern, params).map(Box::new)?,
-        }),
-        SqlExpr::ILike {
+        }
+        | SqlExpr::ILike {
             expr,
             negated,
             pattern,
-            escape_char: None,
+            escape_char,
             ..
-        } => Ok(Expr::ILike {
-            expr: translate_expr(expr, params).map(Box::new)?,
-            negated: *negated,
-            pattern: translate_expr(pattern, params).map(Box::new)?,
-        }),
+        } => {
+            let expr = Box::new(translate_expr(expr, params)?);
+            let pattern = Box::new(translate_expr(pattern, params)?);
+            let negated = *negated;
+            let case_sensitive = matches!(sql_expr, SqlExpr::Like { .. });
+            match translate_escape_string(escape_char.as_deref())? {
+                Some(escape) => Ok(Expr::EscapedLike {
+                    expr,
+                    negated,
+                    pattern,
+                    case_sensitive,
+                    escape,
+                }),
+                None if case_sensitive => Ok(Expr::Like {
+                    expr,
+                    negated,
+                    pattern,
+                }),
+                None => Ok(Expr::ILike {
+                    expr,
+                    negated,
+                    pattern,
+                }),
+            }
+        }
         SqlExpr::BinaryOp { left, op, right } => {
             let (negated, case_sensitive) = match op {
                 SqlBinaryOperator::PGRegexMatch => (false, true),
@@ -271,12 +287,46 @@ pub fn translate_order_by_expr(
     })
 }
 
+fn translate_escape_string(escape_char: Option<&str>) -> Result<Option<char>, TranslateError> {
+    match escape_char {
+        None => Ok(None),
+        Some(escape) => {
+            let mut chars = escape.chars();
+            match (chars.next(), chars.next()) {
+                (None, _) => Ok(None),
+                (Some(escape), None) => Ok(Some(escape)),
+                _ => Err(TranslateError::InvalidEscapeString(escape.to_owned())),
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use {
         super::translate_expr,
-        crate::{ast::Expr, parse_sql::parse_expr, translate::NO_PARAMS},
+        crate::{
+            ast::{Expr, ToSqlUnquoted},
+            parse_sql::parse_expr,
+            translate::NO_PARAMS,
+        },
     };
+
+    #[test]
+    fn like_escape_sql() {
+        for (sql, expected) in [
+            ("name LIKE 'a#_' ESCAPE '#'", "name LIKE 'a#_' ESCAPE '#'"),
+            (
+                "name NOT ILIKE 'x' ESCAPE ''''",
+                "name NOT ILIKE 'x' ESCAPE ''''",
+            ),
+            ("name LIKE '_' ESCAPE ''", "name LIKE '_'"),
+        ] {
+            let parsed = parse_expr(sql).expect(sql);
+            let expr = translate_expr(&parsed, NO_PARAMS).expect(sql);
+            assert_eq!(expr.to_sql_unquoted(), expected);
+        }
+    }
 
     #[test]
     fn regex_operators() {
