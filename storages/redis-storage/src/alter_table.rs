@@ -223,7 +223,7 @@ impl AlterTable for RedisStorage {
                         return self.replace_rows_with_generated_ids(&schema, rows);
                     }
                 }
-                None if if_exists => {}
+                None if if_exists => return Ok(()),
                 None => {
                     return Err(
                         AlterTableError::DroppingColumnNotFound(column_name.to_owned()).into(),
