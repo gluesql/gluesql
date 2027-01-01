@@ -7,6 +7,7 @@ use {
         store::{AlterTable, Store},
     },
     redis::Commands,
+    std::collections::BTreeMap,
 };
 
 impl AlterTable for RedisStorage {
@@ -184,12 +185,10 @@ impl AlterTable for RedisStorage {
                                 .is_some_and(|unique| unique.is_primary)
                         });
 
-                    let mut keys = self.redis_execute_scan(table_name)?;
-                    let mut rows = Vec::new();
-                    if rekey {
-                        keys.sort_unstable();
-                        keys.dedup();
-                    }
+                    let keys = self.redis_execute_scan(table_name)?;
+                    // Keyed by the parsed primary key, so rows keep the order scan_data
+                    // returns them in and duplicate scan results collapse.
+                    let mut rows = BTreeMap::new();
 
                     for key in keys {
                         if let Some(value) = self.redis_execute_get(&key)? {
@@ -212,7 +211,7 @@ impl AlterTable for RedisStorage {
                                 ))
                             })?;
                             if rekey {
-                                rows.push((key, new_value));
+                                rows.insert(Self::redis_parse_key(&key)?, (key, new_value));
                             } else {
                                 self.redis_execute_set(&key, &new_value)?;
                             }
@@ -220,6 +219,8 @@ impl AlterTable for RedisStorage {
                     }
 
                     if rekey {
+                        let rows = rows.into_values().collect();
+
                         return self.replace_rows_with_generated_ids(&schema, rows);
                     }
                 }
@@ -242,6 +243,8 @@ impl AlterTable for RedisStorage {
 }
 
 impl RedisStorage {
+    // NOTE: Only the final delete and rewrite is atomic. Like the other ALTER TABLE
+    // operations here, the drop is not coordinated with concurrent writers of the table.
     fn replace_rows_with_generated_ids(
         &self,
         schema: &Schema,

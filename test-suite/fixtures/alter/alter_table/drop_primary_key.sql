@@ -1,15 +1,15 @@
 CREATE TABLE Items (id INTEGER PRIMARY KEY, quantity INTEGER);
 -- @expect: payload Create
 
-INSERT INTO Items VALUES (1, 10), (3, 20);
+INSERT INTO Items VALUES (2, 10), (10, 20);
 -- @expect: payload Insert
 -- @json: 2
 
--- @name: Dropping a primary key preserves existing rows
+-- @name: Dropping a primary key preserves existing rows and their order
 ALTER TABLE Items DROP COLUMN id;
 -- @expect: payload AlterTable
 
-SELECT quantity FROM Items ORDER BY quantity;
+SELECT quantity FROM Items;
 -- @expect:
 -- | quantity: I64 |
 -- | ------------- |
