@@ -283,7 +283,10 @@ pub fn drop_table<T: GStore + GStoreMut>(
             return Err(AlterError::TableNotFound(table_name.clone()).into());
         }
 
-        let referencings = fetch_referencings(&remaining_schemas, table_name);
+        let referencings = fetch_referencings(&remaining_schemas, table_name)
+            .into_iter()
+            .filter(|referencing| referencing.table_name != *table_name)
+            .collect::<Vec<_>>();
 
         if !referencings.is_empty() && !cascade {
             return Err(AlterError::CannotDropTableWithReferencing {

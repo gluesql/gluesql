@@ -108,3 +108,46 @@ UPDATE ReferencingWithTwoFK SET referenced_id_2 = 9 WHERE id = 1;
 --   "referenced_value": "9",
 --   "table_name": "ReferencedTableWithPK_2"
 -- }
+
+CREATE TABLE SelfReferencingTable (
+    id INTEGER PRIMARY KEY,
+    name TEXT,
+    referenced_id INTEGER,
+    FOREIGN KEY (referenced_id) REFERENCES SelfReferencingTable (id)
+);
+-- @expect: ok
+
+INSERT INTO SelfReferencingTable VALUES (1, 'root', NULL);
+-- @expect: ok
+
+INSERT INTO SelfReferencingTable VALUES (2, 'child', 1);
+-- @expect: ok
+
+-- @name: Deleting a self-referenced row should fail while a referencing row survives
+DELETE FROM SelfReferencingTable WHERE id = 1;
+-- @expect: error Delete.ReferencingColumnExists
+-- @json: "SelfReferencingTable.referenced_id"
+
+-- @name: Deleting both the referencing and referenced rows in one statement should succeed
+DELETE FROM SelfReferencingTable WHERE id IN (1, 2);
+-- @expect: payload Delete
+-- @json: 2
+
+INSERT INTO SelfReferencingTable VALUES (1, 'root', NULL);
+-- @expect: ok
+
+INSERT INTO SelfReferencingTable VALUES (2, 'child', 1);
+-- @expect: ok
+
+-- @name: Dropping a self-referenced column should fail while a referencing row survives
+ALTER TABLE SelfReferencingTable DROP COLUMN id;
+-- @expect: error Alter.CannotAlterReferencedColumn
+
+-- @name: Renaming a self-referenced column should fail while a referencing row survives
+ALTER TABLE SelfReferencingTable RENAME COLUMN id TO new_id;
+-- @expect: error Alter.CannotAlterReferencedColumn
+
+-- @name: Deleting an unreferenced self-referencing row should succeed
+DELETE FROM SelfReferencingTable WHERE id = 2;
+-- @expect: payload Delete
+-- @json: 1

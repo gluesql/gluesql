@@ -1,11 +1,12 @@
 use {
     gluesql_core::{
         data::{Key, Value},
+        error::DeleteError,
         prelude::{Glue, Payload},
         store::StoreMut,
     },
-    gluesql_sqlite_storage::{SqliteStorage, SqliteStorageError},
-    rusqlite::{Connection, Error as SqliteError, ffi},
+    gluesql_sqlite_storage::SqliteStorage,
+    rusqlite::Connection,
     tempfile::tempdir,
 };
 
@@ -26,11 +27,7 @@ fn self_referencing_rows_can_be_deleted_together() {
     .unwrap();
 
     let actual = glue.execute("DELETE FROM node WHERE id = 1");
-    let expected = Err(SqliteStorageError::Sqlite(SqliteError::SqliteFailure(
-        ffi::Error::new(ffi::SQLITE_CONSTRAINT_FOREIGNKEY),
-        Some("FOREIGN KEY constraint failed".to_owned()),
-    ))
-    .into());
+    let expected = Err(DeleteError::ReferencingColumnExists("node.parent_id".to_owned()).into());
     assert_eq!(actual, expected);
 
     let actual = glue
