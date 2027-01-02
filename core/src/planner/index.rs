@@ -795,11 +795,7 @@ CREATE TABLE Other (other_id INTEGER);
         let sql = "SELECT * FROM Test ORDER BY desc_name DESC";
         let actual = plan_index(&storage, sql);
         let expected = table("Test")
-            .index_by(TableAccessNode::Index {
-                name: "idx_desc_name".to_owned(),
-                asc: Some(false),
-                predicate: None,
-            })
+            .index_by(non_clustered("idx_desc_name".to_owned()).desc())
             .select();
         test!(actual, expected, "uses descending index:\n{sql}");
 
