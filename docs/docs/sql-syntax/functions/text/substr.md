@@ -5,18 +5,20 @@ The `SUBSTR` function in SQL is used to extract a substring from a string.
 ## Syntax
 
 ```sql
-SUBSTR(string, start_position, length)
+SUBSTR(string, start_position[, length])
 ```
 
 ## Parameters
 
 - `string`: The original string.
-- `start_position`: The position in the string where the extraction of the substring will begin. The position of the first character is 1. If `start_position` is 0 or negative, the function treats it as 1.
-- `length` (optional): The number of characters to extract. If `length` is not included, the function will return all characters starting from `start_position`.
+- `start_position`: The first character is at position 1. Positions count Unicode characters (code points).
+- `length` (optional): The number of character positions to include, starting at `start_position`. Positions before the first character count toward this length. If omitted, the substring extends to the end of the input.
 
 ## Return Value
 
-The function returns a string which is a substring of the original string. The substring starts at `start_position` and has `length` number of characters.
+Only characters within the input string are returned. If the requested range does not overlap the input, the result is an empty string.
+
+For example, `SUBSTR('ABC', 0, 3)` requests positions 0 through 2 and returns `'AB'`. With no length, `SUBSTR('ABC', 0)` returns `'ABC'`.
 
 ## Errors
 

@@ -376,48 +376,35 @@ impl<'a> Evaluated<'a> {
             }
         };
 
-        let start = {
-            let value = start.try_into()?;
-            match value {
-                Value::I64(num) => num,
-                _ => return exceptional_int_val_to_eval(name, &value),
-            }
-        }
-        .saturating_sub(1);
-
-        let sliced = &source[range.clone()];
-        let char_count = sliced.chars().count() as i64;
-
+        let start = match start.try_into()? {
+            Value::I64(num) => num.saturating_sub(1),
+            value => return exceptional_int_val_to_eval(name, &value),
+        };
         let count = match count {
-            Some(eval) => {
-                let value = eval.try_into()?;
-                match value {
-                    Value::I64(num) => num,
-                    _ => return exceptional_int_val_to_eval(name, &value),
+            Some(eval) => match eval.try_into()? {
+                Value::I64(num) if num < 0 => {
+                    return Err(EvaluateError::NegativeSubstrLenNotAllowed.into());
                 }
+                // Positions before the first character consume part of an explicit length.
+                Value::I64(num) => Some(num + start.min(0)),
+                value => return exceptional_int_val_to_eval(name, &value),
+            },
+            None => None,
+        };
+
+        let mut chars = source[range.clone()].char_indices();
+        let mut advance_by_chars = |n: i64| {
+            if n > 0 {
+                chars.nth(usize::try_from(n - 1).unwrap_or(usize::MAX));
             }
-            None => char_count,
+            range.start + chars.offset()
         };
-
-        if count < 0 {
-            return Err(EvaluateError::NegativeSubstrLenNotAllowed.into());
-        }
-
-        let end = start.saturating_add(count).clamp(0, char_count);
-        let start = start.clamp(0, char_count);
-
-        let byte_offset = |char_idx: i64| {
-            sliced
-                .char_indices()
-                .nth(char_idx as usize)
-                .map_or(sliced.len(), |(idx, _)| idx)
-        };
-        let start = range.start + byte_offset(start);
-        let end = range.start + byte_offset(end);
+        let start_byte = advance_by_chars(start);
+        let end_byte = count.map_or(range.end, advance_by_chars);
 
         Ok(Evaluated::StrSlice {
             source,
-            range: start..end,
+            range: start_byte..end_byte,
         })
     }
 
