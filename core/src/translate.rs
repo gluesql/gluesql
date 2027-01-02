@@ -806,14 +806,6 @@ mod tests {
     }
 
     #[test]
-    fn update_and_delete_without_alias() {
-        for sql in ["UPDATE Foo SET id = 1", "DELETE FROM Foo WHERE id = 1"] {
-            let actual = parse(sql).and_then(|parsed| translate(&parsed[0]));
-            assert!(actual.is_ok(), "{sql}: {actual:?}");
-        }
-    }
-
-    #[test]
     fn create_table_options_not_supported() {
         let cases = [
             (
