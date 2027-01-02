@@ -1,7 +1,7 @@
 use {
     super::{
         super::{QueryError, SourceColumns},
-        PreparedSource, SourceRows,
+        PreparedSource, SourceRows, apply_column_aliases,
     },
     crate::{
         data::{Row, Value},
@@ -20,10 +20,11 @@ pub(super) fn execute<'a, T: GStore>(
     storage: &'a T,
     stmt_context: StatementContext<'a>,
     series: &'a SeriesSourcePlan,
-) -> PreparedSource<'a> {
+) -> Result<PreparedSource<'a>> {
+    let names = apply_column_aliases(&series.alias.name, &["N".to_owned()], &series.alias.columns)?;
     let output = SourceColumns {
         alias: &series.alias.name,
-        names: Rc::from(vec!["N".to_owned()]),
+        names: Rc::from(names),
     };
     let source = SourceColumns {
         alias: output.alias,
@@ -42,7 +43,7 @@ pub(super) fn execute<'a, T: GStore>(
         )
     });
 
-    PreparedSource { output, rows }
+    Ok(PreparedSource { output, rows })
 }
 
 fn rows<'a, T: GStore>(

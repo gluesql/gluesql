@@ -1,5 +1,5 @@
 use {
-    super::{super::SourceColumns, PreparedSource, SourceRows},
+    super::{super::SourceColumns, PreparedSource, SourceRows, apply_column_aliases},
     crate::{
         ast::{ColumnDef, ColumnUniqueOption, Dictionary, ToSql, ToSqlUnquoted},
         data::{Row, Value},
@@ -19,7 +19,7 @@ pub(super) fn execute<'a, T: GStore>(
     storage: &'a T,
     dictionary: &'a DictionarySourcePlan,
 ) -> Result<PreparedSource<'a>> {
-    let names = match dictionary.dictionary {
+    let names: Vec<String> = match dictionary.dictionary {
         Dictionary::GlueObjects => {
             let mut metadata_columns = BTreeSet::new();
             for meta in storage.scan_table_meta()? {
@@ -50,10 +50,13 @@ pub(super) fn execute<'a, T: GStore>(
             "UNIQUENESS".to_owned(),
         ],
     };
+    let aliased_names =
+        apply_column_aliases(&dictionary.alias.name, &names, &dictionary.alias.columns)?;
+    let canonical_names: Rc<[String]> = Rc::from(names);
 
     let output = SourceColumns {
         alias: &dictionary.alias.name,
-        names: Rc::from(names),
+        names: Rc::from(aliased_names),
     };
     let source = SourceColumns {
         alias: output.alias,
@@ -66,6 +69,7 @@ pub(super) fn execute<'a, T: GStore>(
                 alias: source.alias,
                 names: Rc::clone(&source.names),
             },
+            Rc::clone(&canonical_names),
             dictionary,
         )
     });
@@ -76,6 +80,7 @@ pub(super) fn execute<'a, T: GStore>(
 fn rows<'a, T: GStore>(
     storage: &'a T,
     source: SourceColumns<'a>,
+    canonical_names: Rc<[String]>,
     dictionary: &'a DictionarySourcePlan,
 ) -> Result<SourceRows<'a>> {
     let columns = Rc::clone(&source.names);
@@ -89,6 +94,7 @@ fn rows<'a, T: GStore>(
                 let columns = Rc::clone(&columns);
 
                 move |schema| {
+                    let canonical_names = Rc::clone(&canonical_names);
                     let meta = table_metas.remove(&schema.table_name).unwrap_or_default();
 
                     let table_row = BTreeMap::from([
@@ -109,9 +115,9 @@ fn rows<'a, T: GStore>(
                     iter::once(table_row)
                         .chain(index_rows)
                         .map(move |mut hash_map| Row {
-                            values: columns
+                            values: canonical_names
                                 .iter()
-                                .map(|column| hash_map.remove(column).unwrap_or(Value::Null))
+                                .map(|name| hash_map.remove(name).unwrap_or(Value::Null))
                                 .collect(),
                             columns: Rc::clone(&columns),
                         })
