@@ -212,6 +212,9 @@ pub enum EvaluateError {
     #[error("GCD or LCM calculation overflowed on trying to get the absolute value of {0}")]
     GcdLcmOverflow(i64),
 
+    #[error("REPEAT count out of range: {0}")]
+    RepeatCountOutOfRange(i64),
+
     #[error("failed to convert Value to u32: {0}")]
     I64ToU32ConversionFailure(String),
 

@@ -269,10 +269,10 @@ pub fn repeat<'a>(
     num: Evaluated<'_>,
 ) -> ControlFlow<Evaluated<'a>> {
     let expr = eval_to_str(name, expr)?;
-    let num = eval_to_int(name, num)
-        .map_continue(usize::try_from)?
-        .map_err(|_| EvaluateError::FunctionRequiresUSizeValue(name.to_owned()).into())
-        .into_control_flow()?;
+    let num = eval_to_int(name, num)?;
+    let num = usize::try_from(num)
+        .ok()
+        .continue_or_break(EvaluateError::RepeatCountOutOfRange(num).into())?;
     let value = expr.repeat(num);
 
     Continue(Evaluated::Value(Cow::Owned(Value::Str(value))))
