@@ -627,8 +627,8 @@ mod tests {
             plan::StatementPlan,
             planner::{PlannerError, plan_schema_map},
             query_builder::{
-                Build, TableAccessNode, col, exists, nested, non_clustered, null, num, primary_key,
-                table, text, values,
+                Build, col, exists, nested, non_clustered, null, num, primary_key, table, text,
+                values,
             },
             translate::translate,
         },
@@ -784,11 +784,7 @@ CREATE TABLE Other (other_id INTEGER);
         let sql = "SELECT * FROM Test ORDER BY asc_name";
         let actual = plan_index(&storage, sql);
         let expected = table("Test")
-            .index_by(TableAccessNode::Index {
-                name: "idx_asc_name".to_owned(),
-                asc: None,
-                predicate: None,
-            })
+            .index_by(non_clustered("idx_asc_name".to_owned()))
             .select();
         test!(actual, expected, "uses ascending index:\n{sql}");
 
