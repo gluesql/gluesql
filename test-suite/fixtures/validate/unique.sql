@@ -186,3 +186,41 @@ SELECT id, email FROM WithPrimaryKey ORDER BY id;
 -- | id: I64 | email: Str |
 -- | ------- | ---------- |
 -- | 1       | "a"        |
+
+CREATE TABLE SwapUnique (id INTEGER PRIMARY KEY, code INT UNIQUE);
+-- @expect: ok
+
+INSERT INTO SwapUnique VALUES (1, 10), (2, 20), (3, 30);
+-- @expect: payload Insert
+-- @json: 3
+
+-- @name: UPDATE can swap UNIQUE values between target rows
+UPDATE SwapUnique SET code = 30 - code WHERE id IN (1, 2);
+-- @expect: payload Update
+-- @json: 2
+
+SELECT id, code FROM SwapUnique ORDER BY id;
+-- @expect:
+-- | id: I64 | code: I64 |
+-- | ------- | --------- |
+-- | 1       | 20        |
+-- | 2       | 10        |
+-- | 3       | 30        |
+
+-- @name: UPDATE still rejects duplicate final UNIQUE values among target rows
+UPDATE SwapUnique SET code = 10 WHERE id IN (1, 2);
+-- @expect: error Unique.DuplicateEntryOnUniqueField
+-- @json: [{"I64": 10}, "code"]
+
+-- @name: UPDATE still rejects a final UNIQUE value held by a row outside the update
+UPDATE SwapUnique SET code = 30 WHERE id = 1;
+-- @expect: error Unique.DuplicateEntryOnUniqueField
+-- @json: [{"I64": 30}, "code"]
+
+SELECT id, code FROM SwapUnique ORDER BY id;
+-- @expect:
+-- | id: I64 | code: I64 |
+-- | ------- | --------- |
+-- | 1       | 20        |
+-- | 2       | 10        |
+-- | 3       | 30        |

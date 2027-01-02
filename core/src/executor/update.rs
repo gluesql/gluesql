@@ -12,7 +12,7 @@ use {
         store::{GStore, ScanColumns},
     },
     serde::Serialize,
-    std::{borrow::Cow, collections::HashMap, fmt::Debug, rc::Rc},
+    std::{borrow::Cow, collections::HashSet, fmt::Debug, rc::Rc},
     thiserror::Error,
 };
 
@@ -197,19 +197,21 @@ impl<'a, T: GStore> Update<'a, T> {
             return Ok(());
         }
 
-        let updated_rows: HashMap<_, _> = rows.iter().map(|(key, row)| (key, row)).collect();
+        // The constraints already hold every target row's final values, so
+        // duplicates among the targets are rejected while building them.
+        // A target row's old values must not be checked against that set:
+        // they are being replaced, and another target row may legitimately
+        // take one over (for example, two rows swapping UNIQUE values).
+        // Only rows outside the update can still conflict.
+        let updated_keys: HashSet<_> = rows.iter().map(|(key, _)| key).collect();
         for stored in self.storage.scan_data(self.table_name, ScanColumns::All)? {
             let (row_key, stored_values) = stored?;
-            let updated_row = updated_rows.get(&row_key);
+            if updated_keys.contains(&row_key) {
+                continue;
+            }
 
             for constraint in &constraints {
                 let stored_value = constraint.key_from_row(&stored_values)?;
-                if let Some(row) = updated_row
-                    && constraint.key_from_row(&row.values)? == stored_value
-                {
-                    continue;
-                }
-
                 constraint.check_duplicate(&stored_value)?;
             }
         }
