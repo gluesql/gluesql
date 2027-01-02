@@ -89,3 +89,7 @@ SELECT INTERVAL '111' DAY TO MINUTE FROM IntervalLog;
 SELECT INTERVAL '111' DAY TO Second FROM IntervalLog;
 -- @expect: error Interval.FailedToParseDayToSecond
 -- @json: "111"
+
+SELECT INTERVAL '3 MONTHS 2 DAYS' FROM IntervalLog;
+-- @expect: error Interval.MissingLeadingField
+-- @json: "3 MONTHS 2 DAYS"
