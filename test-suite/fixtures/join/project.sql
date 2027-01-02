@@ -95,7 +95,7 @@ SELECT * FROM TableA JOIN TableA USING (id);
 
 SELECT * FROM TableA CROSS JOIN TableA as A;
 -- @expect: error Translate.UnsupportedJoinOperator
--- @json: "CrossJoin"
+-- @json: "Cross"
 
 SELECT id FROM Users JOIN Testers ON Users.id = Testers.id;
 -- @expect: error Planner.ColumnReferenceAmbiguous

@@ -214,6 +214,24 @@ pub enum SelectOption {
     Window,
 }
 
+/// Set operators rejected by [`TranslateError::UnsupportedSetOperator`].
+#[derive(Display, Debug, Clone, Copy, PartialEq, Eq)]
+#[strum(serialize_all = "UPPERCASE")]
+pub enum SetOperator {
+    Union,
+    Intersect,
+    Except,
+}
+
+/// Query bodies rejected by [`TranslateError::UnsupportedQueryBody`].
+#[derive(Display, Debug, Clone, Copy, PartialEq, Eq)]
+#[strum(serialize_all = "UPPERCASE")]
+pub enum QueryBodyKind {
+    Insert,
+    Update,
+    Table,
+}
+
 /// `JOIN` constraint forms that `GlueSQL` does not support yet.
 ///
 /// Carried by [`TranslateError::UnsupportedJoinConstraint`] so callers can
@@ -230,9 +248,23 @@ pub enum JoinConstraintReason {
     Natural,
 }
 
-/// Serializes a `strum::Display`-backed enum as its display string, keeping
-/// JSON output identical to the pre-refactor `&'static str`/`String` fields
-/// without duplicating each variant's text in a second `#[serde(rename)]`.
+/// Operators rejected by [`TranslateError::UnsupportedJoinOperator`].
+#[derive(Display, Debug, Clone, Copy, PartialEq, Eq)]
+#[strum(serialize_all = "title_case")]
+pub enum JoinOperatorReason {
+    RightOuter,
+    FullOuter,
+    Cross,
+    LeftSemi,
+    RightSemi,
+    LeftAnti,
+    RightAnti,
+    CrossApply,
+    OuterApply,
+    AsOf,
+}
+
+/// Serialize each reason using the same text as its error message.
 macro_rules! serialize_via_display {
     ($($ty:ty),+ $(,)?) => {
         $(
@@ -254,7 +286,10 @@ serialize_via_display!(
     TransactionOption,
     QueryOption,
     SelectOption,
+    SetOperator,
+    QueryBodyKind,
     JoinConstraintReason,
+    JoinOperatorReason,
 );
 
 #[derive(Error, Serialize, Debug, PartialEq, Eq)]
@@ -416,8 +451,14 @@ pub enum TranslateError {
     #[error("unsupported binary operator: {0}")]
     UnsupportedBinaryOperator(String),
 
-    #[error("unsupported query set expr: {0}")]
-    UnsupportedQuerySetExpr(String),
+    #[error("unsupported set operator: {0}")]
+    UnsupportedSetOperator(SetOperator),
+
+    #[error("parenthesized query is not supported here")]
+    UnsupportedParenthesizedQuery,
+
+    #[error("unsupported query body: {0}")]
+    UnsupportedQueryBody(QueryBodyKind),
 
     #[error("unsupported query table factor: {0}")]
     UnsupportedQueryTableFactor(String),
@@ -426,7 +467,7 @@ pub enum TranslateError {
     UnsupportedJoinConstraint(JoinConstraintReason),
 
     #[error("unsupported join operator: {0}")]
-    UnsupportedJoinOperator(String),
+    UnsupportedJoinOperator(JoinOperatorReason),
 
     #[error("unsupported column option: {0}")]
     UnsupportedColumnOption(String),
