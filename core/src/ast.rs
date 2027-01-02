@@ -165,6 +165,11 @@ impl ToSql for ForeignKey {
             on_update,
         } = self;
 
+        let name = name.replace('"', "\"\"");
+        let referencing_column_name = referencing_column_name.replace('"', "\"\"");
+        let referenced_table_name = referenced_table_name.replace('"', "\"\"");
+        let referenced_column_name = referenced_column_name.replace('"', "\"\"");
+
         format!(
             r#"CONSTRAINT "{name}" FOREIGN KEY ("{referencing_column_name}") REFERENCES "{referenced_table_name}" ("{referenced_column_name}") ON DELETE {on_delete} ON UPDATE {on_update}"#
         )

@@ -281,6 +281,15 @@ CREATE INDEX "idx" ON "a""b" ("id");
     }
 
     #[test]
+    fn to_ddl_escapes_foreign_key_constraint_name() {
+        let ddl = r#"CREATE TABLE "Child" ("parent_id" INT NULL, CONSTRAINT "child""parent_fk" FOREIGN KEY ("parent_id") REFERENCES "Parent" ("id") ON DELETE NO ACTION ON UPDATE NO ACTION);"#;
+        let schema = Schema::from_ddl(ddl).unwrap();
+
+        assert_eq!(schema.foreign_keys[0].name, r#"child"parent_fk"#);
+        assert_eq!(schema.to_ddl(), ddl);
+    }
+
+    #[test]
     fn table_primary() {
         let schema = Schema {
             table_name: "User".to_owned(),

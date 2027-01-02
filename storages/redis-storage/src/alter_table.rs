@@ -2,7 +2,7 @@ use {
     super::{RedisStorage, mutex::MutexExt},
     gluesql_core::{
         ast::ColumnDef,
-        data::Value,
+        data::{Schema, Value},
         error::{AlterTableError, Error, Result},
         store::{AlterTable, Store},
     },
@@ -217,5 +217,10 @@ impl AlterTable for RedisStorage {
         }
 
         Ok(())
+    }
+
+    fn insert_schema_with_foreign_key(&mut self, schema: &Schema) -> Result<()> {
+        // Store the schema directly so the CREATED metadata is preserved.
+        self.redis_store_schema(schema)
     }
 }

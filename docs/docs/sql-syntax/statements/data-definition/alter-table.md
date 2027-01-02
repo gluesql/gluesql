@@ -4,7 +4,7 @@ sidebar_position: 5
 
 # ALTER TABLE
 
-The `ALTER TABLE` statement is an SQL command used to modify the structure of an existing table in a database. This operation is useful when you need to add, remove, or modify columns or constraints in a table. In this document, we'll explain the syntax and usage of the `ALTER TABLE` statement, including the `RENAME`, `ADD COLUMN`, and `DROP COLUMN` clauses.
+The `ALTER TABLE` statement is an SQL command used to modify the structure of an existing table in a database. This operation is useful when you need to add, remove, or modify columns or constraints in a table. In this document, we'll explain the syntax and usage of the `ALTER TABLE` statement, including the `RENAME`, `ADD COLUMN`, `DROP COLUMN`, and `ADD CONSTRAINT` clauses.
 
 ## Syntax
 
@@ -40,6 +40,23 @@ To drop an existing column from a table, use the following syntax:
 ```sql
 ALTER TABLE table_name DROP COLUMN column_name;
 ```
+
+### ADD CONSTRAINT
+
+To add a foreign key constraint to an existing table, use the following syntax:
+
+```sql
+ALTER TABLE table_name
+    ADD CONSTRAINT constraint_name
+    FOREIGN KEY (column_name) REFERENCES referenced_table_name (referenced_column_name);
+```
+
+The constraint name can be omitted by writing `ADD FOREIGN KEY` instead of
+`ADD CONSTRAINT constraint_name FOREIGN KEY`. The referenced column must be a
+primary key with the same data type as the referencing column. Existing rows
+are validated when the constraint is added: if a non-NULL value has no matching
+referenced row, the statement fails and the constraint is not added. Once
+added, the foreign key applies to subsequent inserts and updates.
 
 ## Examples
 
@@ -82,6 +99,18 @@ ALTER TABLE employees DROP COLUMN department;
 ```
 
 This command will remove the `department` column from the `employees` table.
+
+6. Adding a foreign key constraint:
+
+```sql
+ALTER TABLE employees
+    ADD CONSTRAINT employee_manager_fk
+    FOREIGN KEY (manager_id) REFERENCES employees (id);
+```
+
+This command will add a foreign key constraint so every non-NULL
+`manager_id` value must match an existing `id` value in the `employees`
+table.
 
 ## Summary
 

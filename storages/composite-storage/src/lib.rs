@@ -1,5 +1,6 @@
 #![deny(clippy::str_to_string)]
 
+mod alter_table;
 mod store;
 mod store_mut;
 mod transaction;
@@ -84,7 +85,6 @@ impl CompositeStorage {
     }
 }
 
-impl gluesql_core::store::AlterTable for CompositeStorage {}
 impl gluesql_core::store::Index for CompositeStorage {}
 impl gluesql_core::store::IndexMut for CompositeStorage {}
 impl Metadata for CompositeStorage {}

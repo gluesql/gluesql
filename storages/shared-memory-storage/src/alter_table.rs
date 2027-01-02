@@ -1,6 +1,11 @@
 use {
     super::{SharedMemoryStorage, lock_error},
-    gluesql_core::{ast::ColumnDef, data::Value, error::Result, store::AlterTable},
+    gluesql_core::{
+        ast::{ColumnDef, ForeignKey},
+        data::{Schema, Value},
+        error::Result,
+        store::AlterTable,
+    },
 };
 
 impl AlterTable for SharedMemoryStorage {
@@ -36,5 +41,20 @@ impl AlterTable for SharedMemoryStorage {
         let mut database = self.database.write().map_err(lock_error)?;
 
         database.drop_column(table_name, column_name, if_exists)
+    }
+
+    fn add_foreign_key(&mut self, table_name: &str, foreign_key: &ForeignKey) -> Result<()> {
+        // Hold the write lock across validation and installation so a
+        // concurrent write through another handle cannot slip an orphan
+        // row in between the two.
+        let mut database = self.database.write().map_err(lock_error)?;
+
+        database.add_foreign_key(table_name, foreign_key)
+    }
+
+    fn insert_schema_with_foreign_key(&mut self, schema: &Schema) -> Result<()> {
+        let mut database = self.database.write().map_err(lock_error)?;
+
+        database.insert_schema_with_foreign_key(schema)
     }
 }

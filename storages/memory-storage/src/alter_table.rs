@@ -2,7 +2,7 @@ use {
     super::MemoryStorage,
     gluesql_core::{
         ast::ColumnDef,
-        data::Value,
+        data::{Schema, Value},
         error::{AlterTableError, Result},
         store::AlterTable,
     },
@@ -122,6 +122,17 @@ impl AlterTable for MemoryStorage {
                 return Err(AlterTableError::DroppingColumnNotFound(column_name.to_owned()).into());
             }
         }
+
+        Ok(())
+    }
+
+    fn insert_schema_with_foreign_key(&mut self, schema: &Schema) -> Result<()> {
+        let item = self
+            .items
+            .get_mut(&schema.table_name)
+            .ok_or_else(|| AlterTableError::TableNotFound(schema.table_name.clone()))?;
+
+        item.schema = schema.clone();
 
         Ok(())
     }

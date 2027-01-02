@@ -1,3 +1,4 @@
+mod alter_table;
 pub mod error;
 mod store;
 mod store_mut;
@@ -10,8 +11,8 @@ use {
         error::Result,
         parse_sql::parse_data_type,
         store::{
-            AlterTable, CustomFunction, CustomFunctionMut, Index, IndexMut, Metadata, NativeQuery,
-            Planner, Transaction,
+            CustomFunction, CustomFunctionMut, Index, IndexMut, Metadata, NativeQuery, Planner,
+            Transaction,
         },
         translate::translate_data_type,
     },
@@ -250,7 +251,6 @@ impl CsvStorage {
     }
 }
 
-impl AlterTable for CsvStorage {}
 impl CustomFunction for CsvStorage {}
 impl CustomFunctionMut for CsvStorage {}
 impl Index for CsvStorage {}

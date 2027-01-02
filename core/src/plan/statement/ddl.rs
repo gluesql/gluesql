@@ -1,6 +1,6 @@
 use {
     super::expr::{ExprPlan, plan_scalar_expr},
-    crate::ast::{self, ColumnUniqueOption, DataType},
+    crate::ast::{self, ColumnUniqueOption, DataType, ForeignKey},
     serde::{Deserialize, Serialize},
 };
 
@@ -98,6 +98,9 @@ pub enum AlterTableOperationPlan {
     RenameTable {
         table_name: String,
     },
+    AddForeignKey {
+        foreign_key: ForeignKey,
+    },
 }
 
 impl From<ast::AlterTableOperation> for AlterTableOperationPlan {
@@ -122,6 +125,9 @@ impl From<ast::AlterTableOperation> for AlterTableOperationPlan {
             },
             ast::AlterTableOperation::RenameTable { table_name } => {
                 Self::RenameTable { table_name }
+            }
+            ast::AlterTableOperation::AddForeignKey { foreign_key } => {
+                Self::AddForeignKey { foreign_key }
             }
         }
     }

@@ -177,7 +177,7 @@ impl ParquetStorage {
         Self::write(schema, rows, file)
     }
 
-    fn write(schema: &Schema, rows: &[Vec<Value>], file: File) -> Result<()> {
+    pub(crate) fn write(schema: &Schema, rows: &[Vec<Value>], file: File) -> Result<()> {
         let schema_type = Self::convert_to_parquet_schema(schema)?;
         let props = Self::build_writer_properties(schema)?;
         let mut file_writer =

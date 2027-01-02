@@ -125,74 +125,24 @@ pub fn create_table<T: GStore + GStoreMut>(
     }
 
     for foreign_key in foreign_keys {
-        let ForeignKey {
-            referencing_column_name,
-            referenced_table_name,
-            referenced_column_name,
-            ..
-        } = foreign_key;
-
-        let referenced_schema = if referenced_table_name == target_table_name {
-            None
+        let referenced_column_defs = if foreign_key.referenced_table_name == target_table_name {
+            target_columns_defs.as_deref()
         } else {
-            Some(
-                stmt_context
-                    .schema_map
-                    .get(referenced_table_name)
-                    .ok_or_else(|| {
-                        AlterError::ReferencedTableNotFound(referenced_table_name.to_owned())
-                    })?,
-            )
-        };
-
-        let referenced_column = match referenced_schema.as_ref() {
-            Some(schema) => schema
+            stmt_context
+                .schema_map
+                .get(&foreign_key.referenced_table_name)
+                .ok_or_else(|| {
+                    AlterError::ReferencedTableNotFound(foreign_key.referenced_table_name.clone())
+                })?
                 .column_defs
                 .as_deref()
-                .and_then(|column_defs| {
-                    column_defs
-                        .iter()
-                        .find(|column_def| column_def.name == *referenced_column_name)
-                })
-                .map(|column_def| (&column_def.data_type, column_def.unique)),
-            None => target_columns_defs.as_deref().and_then(|column_defs| {
-                column_defs
-                    .iter()
-                    .find(|column_def| column_def.name == *referenced_column_name)
-                    .map(|column_def| (&column_def.data_type, column_def.unique))
-            }),
-        }
-        .ok_or_else(|| AlterError::ReferencedColumnNotFound(referenced_column_name.to_owned()))?;
-        let (referenced_data_type, referenced_unique) = referenced_column;
+        };
 
-        let referencing_column_def = target_columns_defs
-            .as_deref()
-            .and_then(|column_defs| {
-                column_defs
-                    .iter()
-                    .find(|column_def| column_def.name == *referencing_column_name)
-            })
-            .ok_or_else(|| {
-                AlterError::ReferencingColumnNotFound(referencing_column_name.to_owned())
-            })?;
-
-        if &referencing_column_def.data_type != referenced_data_type {
-            return Err(AlterError::ForeignKeyDataTypeMismatch {
-                referencing_column: referencing_column_name.to_owned(),
-                referencing_column_type: referencing_column_def.data_type.clone(),
-                referenced_column: referenced_column_name.to_owned(),
-                referenced_column_type: referenced_data_type.clone(),
-            }
-            .into());
-        }
-
-        if referenced_unique != Some(ColumnUniqueOption { is_primary: true }) {
-            return Err(AlterError::ReferencingNonPKColumn {
-                referenced_table: referenced_table_name.to_owned(),
-                referenced_column: referenced_column_name.to_owned(),
-            }
-            .into());
-        }
+        validate_foreign_key(
+            foreign_key,
+            target_columns_defs.as_deref(),
+            referenced_column_defs,
+        )?;
     }
 
     if !stmt_context.schema_map.contains_key(target_table_name) {
@@ -228,6 +178,72 @@ pub fn create_table<T: GStore + GStoreMut>(
         }
         None => Ok(()),
     }
+}
+
+/// Checks a foreign key against the referencing and referenced column
+/// definitions and returns the index of the referencing column.
+///
+/// The caller resolves the referenced table first, so a missing referenced
+/// table is reported before the column checks here.
+pub(super) fn validate_foreign_key(
+    foreign_key: &ForeignKey,
+    referencing_column_defs: Option<&[ColumnDefPlan]>,
+    referenced_column_defs: Option<&[ColumnDefPlan]>,
+) -> Result<usize> {
+    let ForeignKey {
+        referencing_column_name,
+        referenced_table_name,
+        referenced_column_name,
+        ..
+    } = foreign_key;
+
+    let referenced_column_def = referenced_column_defs
+        .and_then(|column_defs| {
+            column_defs
+                .iter()
+                .find(|column_def| column_def.name == *referenced_column_name)
+        })
+        .ok_or_else(|| AlterError::ReferencedColumnNotFound(referenced_column_name.clone()))?;
+
+    let (referencing_index, referencing_column_def) = referencing_column_defs
+        .and_then(|column_defs| {
+            column_defs
+                .iter()
+                .enumerate()
+                .find(|(_, column_def)| column_def.name == *referencing_column_name)
+        })
+        .ok_or_else(|| AlterError::ReferencingColumnNotFound(referencing_column_name.clone()))?;
+
+    if referencing_column_def.data_type != referenced_column_def.data_type {
+        return Err(AlterError::ForeignKeyDataTypeMismatch {
+            referencing_column: referencing_column_name.clone(),
+            referencing_column_type: referencing_column_def.data_type.clone(),
+            referenced_column: referenced_column_name.clone(),
+            referenced_column_type: referenced_column_def.data_type.clone(),
+        }
+        .into());
+    }
+
+    // Referenced rows are looked up by storage key, which is built from
+    // the first primary key column. A later primary key column cannot be
+    // used as the referenced column.
+    let is_storage_key = referenced_column_defs
+        .and_then(|column_defs| {
+            column_defs.iter().find(|column_def| {
+                column_def.unique == Some(ColumnUniqueOption { is_primary: true })
+            })
+        })
+        .is_some_and(|primary| primary.name == *referenced_column_name);
+
+    if !is_storage_key {
+        return Err(AlterError::ReferencingNonPKColumn {
+            referenced_table: referenced_table_name.clone(),
+            referenced_column: referenced_column_name.clone(),
+        }
+        .into());
+    }
+
+    Ok(referencing_index)
 }
 
 fn column_defs_from_rows(labels: Vec<String>, rows: &[Vec<Value>]) -> Vec<ColumnDefPlan> {

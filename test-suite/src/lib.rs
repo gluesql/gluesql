@@ -266,6 +266,7 @@ macro_rules! generate_store_tests {
         sql_case!(foreign_key::create_table);
         sql_case!(foreign_key::dml);
         sql_case!(foreign_key::drop_table);
+        sql_case!(foreign_key::alter_table);
         sql_case!(series);
         sql_case!(nullable);
         sql_case!(nullable::text);
@@ -485,6 +486,7 @@ macro_rules! generate_transaction_alter_table_tests {
         sql_case!(transaction::alter_table::rename_column);
         sql_case!(transaction::alter_table::add_column);
         sql_case!(transaction::alter_table::drop_column);
+        sql_case!(transaction::alter_table::add_foreign_key);
     };
 }
 
