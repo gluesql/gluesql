@@ -19,8 +19,10 @@ The function returns a string which is the concatenation of the input string rep
 
 ## Errors
 
-- If the parameters are not in the correct format, a `TranslateError::FunctionArgsLengthNotMatching` error will be returned. This function requires exactly two arguments.
-- If either `string` or `number` are not string values, a `EvaluateError::FunctionRequiresStringValue` error will be returned.
+- If the argument count is not exactly two, `REPEAT` returns `TranslateError::FunctionArgsLengthNotMatching`.
+- If `string` is neither a string nor `NULL`, `REPEAT` returns `EvaluateError::FunctionRequiresStringValue`.
+- If `number` is neither a 64-bit `INTEGER` nor `NULL`, `REPEAT` returns `EvaluateError::FunctionRequiresIntegerValue`. This includes other integer types such as `INT32`.
+- If `number` is a negative `INTEGER`, `REPEAT` returns `EvaluateError::RepeatCountOutOfRange` with the original count.
 
 ## Examples
 
