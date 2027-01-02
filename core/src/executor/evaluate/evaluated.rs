@@ -194,45 +194,7 @@ impl<'a> Evaluated<'a> {
     }
 
     pub fn ltrim(self, name: String, chars: Option<Evaluated<'_>>) -> Result<Evaluated<'a>> {
-        let (source, range) = match self {
-            Evaluated::Text(l) => {
-                let end = l.len();
-                (l, 0..end)
-            }
-            Evaluated::Value(ref cow) if cow.as_ref().is_null() => {
-                return Ok(Evaluated::Value(Cow::Owned(Value::Null)));
-            }
-            Evaluated::StrSlice { source, range } => (source, range),
-            Evaluated::Value(cow) => match cow.into_owned() {
-                Value::Str(v) => {
-                    let end = v.len();
-                    (Cow::Owned(v), 0..end)
-                }
-                _ => return Err(EvaluateError::FunctionRequiresStringValue(name).into()),
-            },
-            Evaluated::Number(_) => {
-                return Err(EvaluateError::FunctionRequiresStringValue(name).into());
-            }
-        };
-
-        let filter_chars = match chars {
-            Some(expr) => match expr.try_into()? {
-                Value::Str(value) => value,
-                Value::Null => {
-                    return Ok(Evaluated::Value(Cow::Owned(Value::Null)));
-                }
-                _ => {
-                    return Err(EvaluateError::FunctionRequiresStringValue(name).into());
-                }
-            }
-            .chars()
-            .collect::<Vec<_>>(),
-            None => vec![' '],
-        };
-
-        Ok(trim_slice(source, range, |text| {
-            text.trim_start_matches(filter_chars.as_slice())
-        }))
+        self.trim(name, chars, Some(&TrimWhereField::Leading))
     }
 
     pub fn is_null(&self) -> bool {
@@ -240,45 +202,7 @@ impl<'a> Evaluated<'a> {
     }
 
     pub fn rtrim(self, name: String, chars: Option<Evaluated<'_>>) -> Result<Evaluated<'a>> {
-        let (source, range) = match self {
-            Evaluated::Text(l) => {
-                let end = l.len();
-                (l, 0..end)
-            }
-            Evaluated::Value(ref cow) if cow.as_ref().is_null() => {
-                return Ok(Evaluated::Value(Cow::Owned(Value::Null)));
-            }
-            Evaluated::StrSlice { source, range } => (source, range),
-            Evaluated::Value(cow) => match cow.into_owned() {
-                Value::Str(v) => {
-                    let end = v.len();
-                    (Cow::Owned(v), 0..end)
-                }
-                _ => return Err(EvaluateError::FunctionRequiresStringValue(name).into()),
-            },
-            Evaluated::Number(_) => {
-                return Err(EvaluateError::FunctionRequiresStringValue(name).into());
-            }
-        };
-
-        let filter_chars = match chars {
-            Some(expr) => match expr.try_into()? {
-                Value::Str(value) => value,
-                Value::Null => {
-                    return Ok(Evaluated::Value(Cow::Owned(Value::Null)));
-                }
-                _ => {
-                    return Err(EvaluateError::FunctionRequiresStringValue(name).into());
-                }
-            }
-            .chars()
-            .collect::<Vec<_>>(),
-            None => vec![' '],
-        };
-
-        Ok(trim_slice(source, range, |text| {
-            text.trim_end_matches(filter_chars.as_slice())
-        }))
+        self.trim(name, chars, Some(&TrimWhereField::Trailing))
     }
 
     pub fn substr(
@@ -346,25 +270,17 @@ impl<'a> Evaluated<'a> {
         filter_chars: Option<Evaluated<'_>>,
         trim_where_field: Option<&TrimWhereField>,
     ) -> Result<Evaluated<'a>> {
-        let (source, range) = match self {
-            Evaluated::Text(l) => {
-                let end = l.len();
-                (l, 0..end)
-            }
-            Evaluated::Value(ref cow) if cow.as_ref().is_null() => {
-                return Ok(Evaluated::Value(Cow::Owned(Value::Null)));
-            }
+        let full_slice = |source: Cow<'a, str>| {
+            let range = 0..source.len();
+            (source, range)
+        };
+        let (source, mut range) = match self {
+            Evaluated::Text(text) => full_slice(text),
             Evaluated::StrSlice { source, range } => (source, range),
-            Evaluated::Value(cow) => match cow.into_owned() {
-                Value::Str(v) => {
-                    let end = v.len();
-                    (Cow::Owned(v), 0..end)
-                }
-                _ => return Err(EvaluateError::FunctionRequiresStringValue(name).into()),
-            },
-            Evaluated::Number(_) => {
-                return Err(EvaluateError::FunctionRequiresStringValue(name).into());
-            }
+            Evaluated::Value(Cow::Borrowed(Value::Str(text))) => full_slice(Cow::Borrowed(text)),
+            Evaluated::Value(Cow::Owned(Value::Str(text))) => full_slice(Cow::Owned(text)),
+            Evaluated::Value(value) if value.is_null() => return Ok(Evaluated::Value(value)),
+            _ => return Err(EvaluateError::FunctionRequiresStringValue(name).into()),
         };
 
         let filter_chars = match filter_chars {
@@ -383,11 +299,16 @@ impl<'a> Evaluated<'a> {
         };
         let filter_chars = filter_chars.as_slice();
 
-        Ok(trim_slice(source, range, |text| match trim_where_field {
-            Some(TrimWhereField::Leading) => text.trim_start_matches(filter_chars),
-            Some(TrimWhereField::Trailing) => text.trim_end_matches(filter_chars),
-            Some(TrimWhereField::Both) | None => text.trim_matches(filter_chars),
-        }))
+        if trim_where_field != Some(&TrimWhereField::Trailing) {
+            let suffix = source[range.clone()].trim_start_matches(filter_chars);
+            range.start = range.end - suffix.len();
+        }
+        if trim_where_field != Some(&TrimWhereField::Leading) {
+            let prefix = source[range.clone()].trim_end_matches(filter_chars);
+            range.end = range.start + prefix.len();
+        }
+
+        Ok(Evaluated::StrSlice { source, range })
     }
 
     pub fn try_into_value(self, data_type: &DataType, nullable: bool) -> Result<Value> {
@@ -413,21 +334,6 @@ impl<'a> Evaluated<'a> {
     }
 }
 
-/// Keeps only the trimmed text as the source, so later slicing cannot reach the removed characters.
-fn trim_slice(
-    source: Cow<'_, str>,
-    range: Range<usize>,
-    trim: impl Fn(&str) -> &str,
-) -> Evaluated<'_> {
-    let source = match source {
-        Cow::Borrowed(source) => Cow::Borrowed(trim(&source[range])),
-        Cow::Owned(source) => Cow::Owned(trim(&source[range]).to_owned()),
-    };
-    let range = 0..source.len();
-
-    Evaluated::StrSlice { source, range }
-}
-
 #[cfg(test)]
 mod tests {
     use {
@@ -436,6 +342,37 @@ mod tests {
         bigdecimal::BigDecimal,
         std::{borrow::Cow, collections::BTreeMap, str::FromStr},
     };
+
+    #[test]
+    fn trim_reuses_owned_source() {
+        let text = " abc ".to_owned();
+        let original_ptr = text.as_ptr();
+        let input = Evaluated::Value(Cow::Owned(Value::Str(text)));
+        let trimmed = input.trim("TRIM".to_owned(), None, None).unwrap();
+
+        let Evaluated::StrSlice { source, range } = trimmed else {
+            panic!("expected a string slice, got {trimmed:?}");
+        };
+        assert!(matches!(source, Cow::Owned(_)));
+        assert_eq!(source.as_ptr(), original_ptr);
+        assert_eq!(source, " abc ");
+        assert_eq!(range, 1..4);
+    }
+
+    #[test]
+    fn trim_preserves_borrowed_source() {
+        let value = Value::Str(" abc ".to_owned());
+        let input = Evaluated::Value(Cow::Borrowed(&value));
+        let trimmed = input.trim("TRIM".to_owned(), None, None).unwrap();
+
+        assert!(matches!(
+            trimmed,
+            Evaluated::StrSlice {
+                source: Cow::Borrowed(" abc "),
+                range,
+            } if range == (1..4)
+        ));
+    }
 
     #[test]
     fn try_from_evaluated_to_value() {

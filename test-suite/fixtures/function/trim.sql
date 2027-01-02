@@ -162,6 +162,15 @@ SELECT
 -- | ---------------- | --------------- | --------------- |
 -- | ""               | ""              | "a"             |
 
+-- @name: Nested slices - trim within the input substring and keep its UTF-8 boundaries
+SELECT
+    SUBSTR(RTRIM(SUBSTR('abc xyz ', 5)), 1, 1) AS first_char,
+    SUBSTR(TRIM('é' FROM SUBSTR('aé한글éz', 2, 4)), 2, 4) AS suffix
+-- @expect:
+-- | first_char: Str | suffix: Str |
+-- | --------------- | ----------- |
+-- | "x"             | "글"         |
+
 SELECT TRIM(CHR(9) || 'a' || CHR(9) || ' ') = CHR(9) || 'a' || CHR(9) AS keeps_tabs
 -- @expect:
 -- | keeps_tabs: Bool |
