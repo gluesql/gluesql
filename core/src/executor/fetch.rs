@@ -86,9 +86,7 @@ pub fn fetch_referencings(schema_map: &SchemaMap, table_name: &str) -> Vec<Refer
             schema
                 .foreign_keys
                 .iter()
-                .filter(move |foreign_key| {
-                    foreign_key.referenced_table_name == table_name && name != table_name
-                })
+                .filter(move |foreign_key| foreign_key.referenced_table_name == table_name)
                 .map(move |foreign_key| Referencing {
                     table_name: name.clone(),
                     foreign_key: foreign_key.clone(),
