@@ -426,9 +426,7 @@ mod tests {
         for (default_sql, expected) in [
             (
                 "(",
-                Error::Parser(
-                    "ParserError(\n    \"Expected: an expression, found: EOF\",\n)".to_owned(),
-                ),
+                Error::Parser("Expected: an expression, found: EOF".to_owned()),
             ),
             (
                 "CAST(1 AS BADTYPE)",

@@ -44,8 +44,8 @@ SELECT 1 ^ 2 FROM Test;
 -- @json: "^"
 
 SELECT * FROM Test UNION SELECT * FROM Test;
--- @expect: error Translate.UnsupportedQuerySetExpr
--- @json: "SELECT * FROM Test UNION SELECT * FROM Test"
+-- @expect: error Translate.UnsupportedSetOperator
+-- @json: "UNION"
 
 SELECT * FROM Test WHERE noname = 1;
 -- @expect: error Evaluate.IdentifierNotFound

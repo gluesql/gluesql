@@ -13,7 +13,8 @@ pub use self::{
     ddl::translate_column_def,
     error::{
         CreateIndexOption, CreateTableOption, DeleteOption, InsertOption, JoinConstraintReason,
-        QueryOption, SelectOption, TransactionOption, TranslateError, UpdateOption,
+        JoinOperatorReason, QueryBodyKind, QueryOption, SelectOption, SetOperator,
+        TransactionOption, TranslateError, UpdateOption,
     },
     expr::{translate_expr, translate_order_by_expr},
     param::{IntoParamLiteral, ParamLiteral, ToParamLiteral},

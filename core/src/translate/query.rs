@@ -1,8 +1,8 @@
 use {
     super::{
-        JoinConstraintReason, ParamLiteral, QueryOption, SelectOption, TranslateError,
-        function::translate_function_arg_exprs, translate_expr, translate_idents,
-        translate_object_name, translate_order_by_expr,
+        JoinConstraintReason, JoinOperatorReason, ParamLiteral, QueryBodyKind, QueryOption,
+        SelectOption, SetOperator, TranslateError, function::translate_function_arg_exprs,
+        translate_expr, translate_idents, translate_object_name, translate_order_by_expr,
     },
     crate::{
         ast::{
@@ -15,9 +15,9 @@ use {
         Distinct as SqlDistinct, Expr as SqlExpr, FunctionArg as SqlFunctionArg,
         GroupByExpr as SqlGroupByExpr, Join as SqlJoin, JoinConstraint as SqlJoinConstraint,
         JoinOperator as SqlJoinOperator, Query as SqlQuery, Select as SqlSelect,
-        SelectItem as SqlSelectItem, SetExpr as SqlSetExpr, TableAlias as SqlTableAlias,
-        TableFactor as SqlTableFactor, TableFunctionArgs as SqlTableFunctionArgs,
-        TableWithJoins as SqlTableWithJoins,
+        SelectItem as SqlSelectItem, SetExpr as SqlSetExpr, SetOperator as SqlSetOperator,
+        TableAlias as SqlTableAlias, TableFactor as SqlTableFactor,
+        TableFunctionArgs as SqlTableFunctionArgs, TableWithJoins as SqlTableWithJoins,
     },
 };
 
@@ -78,6 +78,8 @@ pub fn translate_query(sql_query: &SqlQuery, params: &[ParamLiteral]) -> Result<
 }
 
 fn translate_set_expr(sql_set_expr: &SqlSetExpr, params: &[ParamLiteral]) -> Result<SetExpr> {
+    let unsupported_body = |kind| Err(TranslateError::UnsupportedQueryBody(kind).into());
+
     match sql_set_expr {
         SqlSetExpr::Select(select) => translate_select(select, params)
             .map(Box::new)
@@ -94,9 +96,18 @@ fn translate_set_expr(sql_set_expr: &SqlSetExpr, params: &[ParamLiteral]) -> Res
             .map(Values)
             .map(SetExpr::Values),
         SqlSetExpr::SetOperation { op, .. } => {
-            Err(TranslateError::UnsupportedQuerySetExpr(op.to_string()).into())
+            let operator = match op {
+                SqlSetOperator::Union => SetOperator::Union,
+                SqlSetOperator::Intersect => SetOperator::Intersect,
+                SqlSetOperator::Except => SetOperator::Except,
+            };
+
+            Err(TranslateError::UnsupportedSetOperator(operator).into())
         }
-        _ => Err(TranslateError::UnsupportedQuerySetExpr(sql_set_expr.to_string()).into()),
+        SqlSetExpr::Query(_) => Err(TranslateError::UnsupportedParenthesizedQuery.into()),
+        SqlSetExpr::Insert(_) => unsupported_body(QueryBodyKind::Insert),
+        SqlSetExpr::Update(_) => unsupported_body(QueryBodyKind::Update),
+        SqlSetExpr::Table(_) => unsupported_body(QueryBodyKind::Table),
     }
 }
 
@@ -346,6 +357,8 @@ fn translate_join(params: &[ParamLiteral], sql_join: &SqlJoin) -> Result<Join> {
         }
     };
 
+    let unsupported = |reason| Err(TranslateError::UnsupportedJoinOperator(reason).into());
+
     let join_operator = match sql_join_operator {
         SqlJoinOperator::Inner(sql_join_constraint) => {
             translate_constraint(sql_join_constraint).map(JoinOperator::Inner)
@@ -353,16 +366,16 @@ fn translate_join(params: &[ParamLiteral], sql_join: &SqlJoin) -> Result<Join> {
         SqlJoinOperator::LeftOuter(sql_join_constraint) => {
             translate_constraint(sql_join_constraint).map(JoinOperator::LeftOuter)
         }
-        SqlJoinOperator::RightOuter(_) => {
-            Err(TranslateError::UnsupportedJoinOperator("RIGHT JOIN".to_owned()).into())
-        }
-        SqlJoinOperator::FullOuter(_) => {
-            Err(TranslateError::UnsupportedJoinOperator("FULL OUTER JOIN".to_owned()).into())
-        }
-        SqlJoinOperator::CrossJoin => {
-            Err(TranslateError::UnsupportedJoinOperator("CROSS JOIN".to_owned()).into())
-        }
-        _ => Err(TranslateError::UnsupportedJoinOperator(format!("{sql_join_operator:?}")).into()),
+        SqlJoinOperator::RightOuter(_) => unsupported(JoinOperatorReason::RightOuter),
+        SqlJoinOperator::FullOuter(_) => unsupported(JoinOperatorReason::FullOuter),
+        SqlJoinOperator::CrossJoin => unsupported(JoinOperatorReason::Cross),
+        SqlJoinOperator::LeftSemi(_) => unsupported(JoinOperatorReason::LeftSemi),
+        SqlJoinOperator::RightSemi(_) => unsupported(JoinOperatorReason::RightSemi),
+        SqlJoinOperator::LeftAnti(_) => unsupported(JoinOperatorReason::LeftAnti),
+        SqlJoinOperator::RightAnti(_) => unsupported(JoinOperatorReason::RightAnti),
+        SqlJoinOperator::CrossApply => unsupported(JoinOperatorReason::CrossApply),
+        SqlJoinOperator::OuterApply => unsupported(JoinOperatorReason::OuterApply),
+        SqlJoinOperator::AsOf { .. } => unsupported(JoinOperatorReason::AsOf),
     }?;
 
     Ok(Join {
@@ -443,6 +456,72 @@ mod tests {
             "SELECT * FROM Foo WINDOW w AS (PARTITION BY id)",
             TranslateError::UnsupportedSelectOption(SelectOption::Window),
         );
+    }
+
+    #[test]
+    fn translate_set_expr() {
+        use TranslateError::{
+            UnsupportedParenthesizedQuery, UnsupportedQueryBody, UnsupportedSetOperator,
+        };
+
+        let test = |sql: &str, expected| {
+            // Use parse_query so INSERT and UPDATE are parsed as query bodies.
+            let query = parse_query(sql).expect(sql);
+            let actual = super::translate_set_expr(&query.body, NO_PARAMS).unwrap_err();
+
+            assert_eq!(actual, Error::Translate(expected), "{sql}");
+        };
+
+        test(
+            "SELECT 1 UNION ALL SELECT 2",
+            UnsupportedSetOperator(SetOperator::Union),
+        );
+        test(
+            "SELECT 1 INTERSECT SELECT 2",
+            UnsupportedSetOperator(SetOperator::Intersect),
+        );
+        test(
+            "SELECT 1 EXCEPT SELECT 2",
+            UnsupportedSetOperator(SetOperator::Except),
+        );
+
+        test("(SELECT 1)", UnsupportedParenthesizedQuery);
+
+        test(
+            "INSERT INTO t VALUES (1)",
+            UnsupportedQueryBody(QueryBodyKind::Insert),
+        );
+        test(
+            "UPDATE t SET id = 1",
+            UnsupportedQueryBody(QueryBodyKind::Update),
+        );
+        test("TABLE t", UnsupportedQueryBody(QueryBodyKind::Table));
+    }
+
+    #[test]
+    fn translate_join() {
+        use JoinOperatorReason::*;
+
+        let test = |join: &str, reason| {
+            let sql = format!("SELECT * FROM a AS x {join}");
+            let query = parse_query(&sql).expect(&sql);
+            let join = &query.body.as_select().unwrap().from[0].joins[0];
+            let actual = super::translate_join(NO_PARAMS, join).unwrap_err();
+            let expected = TranslateError::UnsupportedJoinOperator(reason);
+
+            assert_eq!(actual, Error::Translate(expected), "{sql}");
+        };
+
+        test("RIGHT JOIN b ON x.id = b.id", RightOuter);
+        test("FULL OUTER JOIN b", FullOuter);
+        test("CROSS JOIN b", Cross);
+        test("LEFT SEMI JOIN b ON x.id = b.id", LeftSemi);
+        test("RIGHT SEMI JOIN b", RightSemi);
+        test("LEFT ANTI JOIN b", LeftAnti);
+        test("RIGHT ANTI JOIN b", RightAnti);
+        test("CROSS APPLY b", CrossApply);
+        test("OUTER APPLY b", OuterApply);
+        test("ASOF JOIN b AS y MATCH_CONDITION (x.t >= y.t)", AsOf);
     }
 
     #[test]
