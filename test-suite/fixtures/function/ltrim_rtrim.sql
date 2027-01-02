@@ -82,6 +82,20 @@ SELECT RTRIM('xux', 'xyz') AS test from Item;
 -- | "xu"      |
 -- | "xu"      |
 
+SELECT
+    LTRIM(RTRIM('  a b  ')) AS ltrim_outside,
+    RTRIM(LTRIM('  a b  ')) AS rtrim_outside
+-- @expect:
+-- | ltrim_outside: Str | rtrim_outside: Str |
+-- | ------------------ | ------------------ |
+-- | "a b"              | "a b"              |
+
+SELECT LTRIM('ééaéé', 'é') AS ltrim, RTRIM('ééaéé', 'é') AS rtrim
+-- @expect:
+-- | ltrim: Str | rtrim: Str |
+-- | ---------- | ---------- |
+-- | "aéé"      | "ééa"      |
+
 SELECT LTRIM(1) AS test FROM Item
 -- @expect: error Evaluate.FunctionRequiresStringValue
 -- @json: "LTRIM"

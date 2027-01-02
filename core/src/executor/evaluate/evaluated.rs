@@ -194,78 +194,7 @@ impl<'a> Evaluated<'a> {
     }
 
     pub fn ltrim(self, name: String, chars: Option<Evaluated<'_>>) -> Result<Evaluated<'a>> {
-        let (source, range) = match self {
-            Evaluated::Text(l) => {
-                let end = l.len();
-                (l, 0..end)
-            }
-            Evaluated::Value(ref cow) if cow.as_ref().is_null() => {
-                return Ok(Evaluated::Value(Cow::Owned(Value::Null)));
-            }
-            Evaluated::StrSlice { source, range } => (source, range),
-            Evaluated::Value(cow) => match cow.into_owned() {
-                Value::Str(v) => {
-                    let end = v.len();
-                    (Cow::Owned(v), 0..end)
-                }
-                _ => return Err(EvaluateError::FunctionRequiresStringValue(name).into()),
-            },
-            Evaluated::Number(_) => {
-                return Err(EvaluateError::FunctionRequiresStringValue(name).into());
-            }
-        };
-
-        let filter_chars = match chars {
-            Some(expr) => match expr.try_into()? {
-                Value::Str(value) => value,
-                Value::Null => {
-                    return Ok(Evaluated::Value(Cow::Owned(Value::Null)));
-                }
-                _ => {
-                    return Err(EvaluateError::FunctionRequiresStringValue(name).into());
-                }
-            }
-            .chars()
-            .collect::<Vec<_>>(),
-            None => vec![' '],
-        };
-        let sliced_expr = &source[range.clone()];
-        let matched_vec: Vec<_> = sliced_expr.match_indices(&filter_chars[..]).collect();
-
-        //"x".trim_start_matches(['x','y','z']) => ""
-        if matched_vec.len() == sliced_expr.len() {
-            return Ok(Evaluated::StrSlice {
-                source,
-                range: 0..0,
-            });
-        }
-        //"tuv".trim_start_matches(['x','y','z']) => "tuv"
-        if matched_vec.is_empty() {
-            return Ok(Evaluated::StrSlice { source, range });
-        }
-        //"txu".trim_start_matches(['x','y','z']) => "txu"
-        if matched_vec[0].0 != 0 && matched_vec[matched_vec.len() - 1].0 != sliced_expr.len() - 1 {
-            return Ok(Evaluated::StrSlice { source, range });
-        }
-        let pivot = matched_vec
-            .iter()
-            .enumerate()
-            .skip_while(|(vec_idx, (slice_idx, _))| vec_idx == slice_idx)
-            .map(|(vec_idx, (_, _))| vec_idx)
-            .next();
-
-        let start = match pivot {
-            Some(idx) => match idx {
-                0 => 0,
-                _ => matched_vec[idx - 1].0 + 1,
-            },
-            _ => matched_vec[matched_vec.len() - 1].0 + 1,
-        };
-
-        Ok(Evaluated::StrSlice {
-            source,
-            range: range.start + start..range.end,
-        })
+        self.trim(name, chars, Some(&TrimWhereField::Leading))
     }
 
     pub fn is_null(&self) -> bool {
@@ -273,80 +202,7 @@ impl<'a> Evaluated<'a> {
     }
 
     pub fn rtrim(self, name: String, chars: Option<Evaluated<'_>>) -> Result<Evaluated<'a>> {
-        let (source, range) = match self {
-            Evaluated::Text(l) => {
-                let end = l.len();
-                (l, 0..end)
-            }
-            Evaluated::Value(ref cow) if cow.as_ref().is_null() => {
-                return Ok(Evaluated::Value(Cow::Owned(Value::Null)));
-            }
-            Evaluated::StrSlice { source, range } => (source, range),
-            Evaluated::Value(cow) => match cow.into_owned() {
-                Value::Str(v) => {
-                    let end = v.len();
-                    (Cow::Owned(v), 0..end)
-                }
-                _ => return Err(EvaluateError::FunctionRequiresStringValue(name).into()),
-            },
-            Evaluated::Number(_) => {
-                return Err(EvaluateError::FunctionRequiresStringValue(name).into());
-            }
-        };
-
-        let filter_chars = match chars {
-            Some(expr) => match expr.try_into()? {
-                Value::Str(value) => value,
-                Value::Null => {
-                    return Ok(Evaluated::Value(Cow::Owned(Value::Null)));
-                }
-                _ => {
-                    return Err(EvaluateError::FunctionRequiresStringValue(name).into());
-                }
-            }
-            .chars()
-            .collect::<Vec<_>>(),
-            None => vec![' '],
-        };
-        let sliced_expr = &source[range.clone()];
-        let matched_vec: Vec<_> = sliced_expr.match_indices(&filter_chars[..]).collect();
-
-        //"x".trim_end_matches(['x','y','z']) => ""
-        if matched_vec.len() == sliced_expr.len() {
-            return Ok(Evaluated::StrSlice {
-                source,
-                range: 0..0,
-            });
-        }
-        //"tuv".trim_end_matches(['x','y','z']) => "tuv"
-        if matched_vec.is_empty() {
-            return Ok(Evaluated::StrSlice { source, range });
-        }
-        //"txu".trim_end_matches(['x','y','z']) => "txu"
-        if matched_vec[0].0 != 0 && matched_vec[matched_vec.len() - 1].0 != sliced_expr.len() - 1 {
-            return Ok(Evaluated::StrSlice { source, range });
-        }
-
-        let pivot = matched_vec
-            .iter()
-            .rev()
-            .enumerate()
-            .skip_while(|(vec_idx, (slice_idx, _))| *vec_idx == sliced_expr.len() - slice_idx - 1)
-            .map(|(vec_idx, (_, _))| vec_idx)
-            .next();
-
-        let end = match pivot {
-            Some(idx) => match idx {
-                0 => range.end,
-                _ => matched_vec[matched_vec.len() - idx].0,
-            },
-            _ => matched_vec[0].0,
-        };
-
-        Ok(Evaluated::StrSlice {
-            source,
-            range: range.start..end,
-        })
+        self.trim(name, chars, Some(&TrimWhereField::Trailing))
     }
 
     pub fn substr(
@@ -376,36 +232,35 @@ impl<'a> Evaluated<'a> {
             }
         };
 
-        let start = {
-            let value = start.try_into()?;
-            match value {
-                Value::I64(num) => num,
-                _ => return exceptional_int_val_to_eval(name, &value),
-            }
-        } - 1;
-
+        let start = match start.try_into()? {
+            Value::I64(num) => num.saturating_sub(1),
+            value => return exceptional_int_val_to_eval(name, &value),
+        };
         let count = match count {
-            Some(eval) => {
-                let value = eval.try_into()?;
-                match value {
-                    Value::I64(num) => num,
-                    _ => return exceptional_int_val_to_eval(name, &value),
+            Some(eval) => match eval.try_into()? {
+                Value::I64(num) if num < 0 => {
+                    return Err(EvaluateError::NegativeSubstrLenNotAllowed.into());
                 }
+                // Positions before the first character consume part of an explicit length.
+                Value::I64(num) => Some(num + start.min(0)),
+                value => return exceptional_int_val_to_eval(name, &value),
+            },
+            None => None,
+        };
+
+        let mut chars = source[range.clone()].char_indices();
+        let mut advance_by_chars = |n: i64| {
+            if n > 0 {
+                chars.nth(usize::try_from(n - 1).unwrap_or(usize::MAX));
             }
-            None => source.len() as i64,
+            range.start + chars.offset()
         };
-
-        let end = if count < 0 {
-            return Err(EvaluateError::NegativeSubstrLenNotAllowed.into());
-        } else {
-            (range.start as i64 + start + count).clamp(0, source.len() as i64) as usize
-        };
-
-        let start = (start + range.start as i64).clamp(0, source.len() as i64) as usize;
+        let start_byte = advance_by_chars(start);
+        let end_byte = count.map_or(range.end, advance_by_chars);
 
         Ok(Evaluated::StrSlice {
             source,
-            range: start..end,
+            range: start_byte..end_byte,
         })
     }
 
@@ -415,25 +270,17 @@ impl<'a> Evaluated<'a> {
         filter_chars: Option<Evaluated<'_>>,
         trim_where_field: Option<&TrimWhereField>,
     ) -> Result<Evaluated<'a>> {
-        let (source, range) = match self {
-            Evaluated::Text(l) => {
-                let end = l.len();
-                (l, 0..end)
-            }
-            Evaluated::Value(ref cow) if cow.as_ref().is_null() => {
-                return Ok(Evaluated::Value(Cow::Owned(Value::Null)));
-            }
+        let full_slice = |source: Cow<'a, str>| {
+            let range = 0..source.len();
+            (source, range)
+        };
+        let (source, mut range) = match self {
+            Evaluated::Text(text) => full_slice(text),
             Evaluated::StrSlice { source, range } => (source, range),
-            Evaluated::Value(cow) => match cow.into_owned() {
-                Value::Str(v) => {
-                    let end = v.len();
-                    (Cow::Owned(v), 0..end)
-                }
-                _ => return Err(EvaluateError::FunctionRequiresStringValue(name).into()),
-            },
-            Evaluated::Number(_) => {
-                return Err(EvaluateError::FunctionRequiresStringValue(name).into());
-            }
+            Evaluated::Value(Cow::Borrowed(Value::Str(text))) => full_slice(Cow::Borrowed(text)),
+            Evaluated::Value(Cow::Owned(Value::Str(text))) => full_slice(Cow::Owned(text)),
+            Evaluated::Value(value) if value.is_null() => return Ok(Evaluated::Value(value)),
+            _ => return Err(EvaluateError::FunctionRequiresStringValue(name).into()),
         };
 
         let filter_chars = match filter_chars {
@@ -450,160 +297,18 @@ impl<'a> Evaluated<'a> {
             .collect::<Vec<_>>(),
             None => vec![' '],
         };
-        let sliced_expr = &source[range.clone()];
-        let matched_vec: Vec<_> = sliced_expr.match_indices(&filter_chars[..]).collect();
-        //filter_chars => ['x','y','z']
-        //"x".trim_matches(filter_chars[..]) => ""
-        if matched_vec.len() == sliced_expr.len() {
-            return Ok(Evaluated::StrSlice {
-                source,
-                range: 0..0,
-            });
+        let filter_chars = filter_chars.as_slice();
+
+        if trim_where_field != Some(&TrimWhereField::Trailing) {
+            let suffix = source[range.clone()].trim_start_matches(filter_chars);
+            range.start = range.end - suffix.len();
         }
-        //filter_chars => ['x','y','z']
-        //"tuv".trim_matches(filter_chars[..]) => "tuv"
-        if matched_vec.is_empty() {
-            return Ok(Evaluated::StrSlice { source, range });
+        if trim_where_field != Some(&TrimWhereField::Leading) {
+            let prefix = source[range.clone()].trim_end_matches(filter_chars);
+            range.end = range.start + prefix.len();
         }
-        //filter_chars => ['x','y','z']
-        //"txu".trim_matches(filter_chars[..]) => "txu"
-        if matched_vec[0].0 != 0 && matched_vec[matched_vec.len() - 1].0 != sliced_expr.len() - 1 {
-            return Ok(Evaluated::StrSlice { source, range });
-        }
-        match trim_where_field {
-            Some(TrimWhereField::Both) => {
-                //filter_chars => ['x','y','z']
-                //"xyzbyxlxyz  ".trim_matches(filter_chars[..]) => "byxlxyz  "
-                if matched_vec[0].0 == 0
-                    && matched_vec[matched_vec.len() - 1].0 != sliced_expr.len() - 1
-                {
-                    let pivot = matched_vec
-                        .iter()
-                        .enumerate()
-                        .skip_while(|(vec_idx, (slice_idx, _))| vec_idx == slice_idx)
-                        .map(|(vec_idx, (_, _))| vec_idx)
-                        .next();
 
-                    let start = match pivot {
-                        Some(idx) => matched_vec[idx - 1].0 + 1,
-                        _ => matched_vec[matched_vec.len() - 1].0 + 1,
-                    };
-
-                    return Ok(Evaluated::StrSlice {
-                        source,
-                        range: range.start + start..range.end,
-                    });
-                }
-                //filter_chars => ['x','y','z']
-                //"  xyzblankxyzxx".trim_matches(filter_chars[..]) => "  xyzblank"
-                if matched_vec[0].0 != 0
-                    && matched_vec[matched_vec.len() - 1].0 == sliced_expr.len() - 1
-                {
-                    let pivot = matched_vec
-                        .iter()
-                        .rev()
-                        .enumerate()
-                        .skip_while(|(vec_idx, (slice_idx, _))| {
-                            *vec_idx == sliced_expr.len() - slice_idx - 1
-                        })
-                        .map(|(vec_idx, (_, _))| vec_idx)
-                        .next();
-
-                    let end = match pivot {
-                        Some(idx) => matched_vec[matched_vec.len() - idx].0,
-                        _ => matched_vec[0].0,
-                    };
-
-                    return Ok(Evaluated::StrSlice {
-                        source,
-                        range: range.start..end,
-                    });
-                }
-                //filter_chars => ['x','y','z']
-                //"xxbyz".trim_matches(filter_chars[..]) => "b"
-                let pivot = matched_vec
-                    .iter()
-                    .enumerate()
-                    .skip_while(|(vec_idx, (slice_idx, _))| vec_idx == slice_idx)
-                    .map(|(vec_idx, (_, _))| vec_idx)
-                    .next()
-                    .unwrap_or(0);
-
-                let trim_range = matched_vec[pivot - 1].0..(matched_vec[pivot].0 + range.start);
-
-                Ok(Evaluated::StrSlice {
-                    source,
-                    range: range.start + trim_range.start + 1..trim_range.end,
-                })
-            }
-            Some(TrimWhereField::Leading) => {
-                let pivot = matched_vec
-                    .iter()
-                    .enumerate()
-                    .skip_while(|(vec_idx, (slice_idx, _))| vec_idx == slice_idx)
-                    .map(|(vec_idx, (_, _))| vec_idx)
-                    .next();
-
-                let start = match pivot {
-                    Some(idx) => match idx {
-                        0 => 0,
-                        _ => matched_vec[idx - 1].0 + 1,
-                    },
-                    _ => matched_vec[matched_vec.len() - 1].0 + 1,
-                };
-
-                Ok(Evaluated::StrSlice {
-                    source,
-                    range: range.start + start..range.end,
-                })
-            }
-            Some(TrimWhereField::Trailing) => {
-                let pivot = matched_vec
-                    .iter()
-                    .rev()
-                    .enumerate()
-                    .skip_while(|(vec_idx, (slice_idx, _))| {
-                        *vec_idx == sliced_expr.len() - slice_idx - 1
-                    })
-                    .map(|(vec_idx, (_, _))| vec_idx)
-                    .next();
-
-                let end = match pivot {
-                    Some(idx) => match idx {
-                        0 => range.end,
-                        _ => matched_vec[matched_vec.len() - idx].0,
-                    },
-                    _ => matched_vec[0].0,
-                };
-
-                Ok(Evaluated::StrSlice {
-                    source,
-                    range: range.start..end,
-                })
-            }
-            None => {
-                let start = source
-                    .chars()
-                    .skip(range.start)
-                    .enumerate()
-                    .find(|(_, c)| !c.is_whitespace())
-                    .map_or(0, |(idx, _)| idx + range.start);
-
-                let end = source.len()
-                    - source
-                        .chars()
-                        .rev()
-                        .skip(source.len() - range.end)
-                        .enumerate()
-                        .find(|(_, c)| !c.is_whitespace())
-                        .map_or(0, |(idx, _)| source.len() - (range.end - idx));
-
-                Ok(Evaluated::StrSlice {
-                    source,
-                    range: start..end,
-                })
-            }
-        }
+        Ok(Evaluated::StrSlice { source, range })
     }
 
     pub fn try_into_value(self, data_type: &DataType, nullable: bool) -> Result<Value> {
@@ -637,6 +342,37 @@ mod tests {
         bigdecimal::BigDecimal,
         std::{borrow::Cow, collections::BTreeMap, str::FromStr},
     };
+
+    #[test]
+    fn trim_reuses_owned_source() {
+        let text = " abc ".to_owned();
+        let original_ptr = text.as_ptr();
+        let input = Evaluated::Value(Cow::Owned(Value::Str(text)));
+        let trimmed = input.trim("TRIM".to_owned(), None, None).unwrap();
+
+        let Evaluated::StrSlice { source, range } = trimmed else {
+            panic!("expected a string slice, got {trimmed:?}");
+        };
+        assert!(matches!(source, Cow::Owned(_)));
+        assert_eq!(source.as_ptr(), original_ptr);
+        assert_eq!(source, " abc ");
+        assert_eq!(range, 1..4);
+    }
+
+    #[test]
+    fn trim_preserves_borrowed_source() {
+        let value = Value::Str(" abc ".to_owned());
+        let input = Evaluated::Value(Cow::Borrowed(&value));
+        let trimmed = input.trim("TRIM".to_owned(), None, None).unwrap();
+
+        assert!(matches!(
+            trimmed,
+            Evaluated::StrSlice {
+                source: Cow::Borrowed(" abc "),
+                range,
+            } if range == (1..4)
+        ));
+    }
 
     #[test]
     fn try_from_evaluated_to_value() {

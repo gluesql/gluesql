@@ -16,7 +16,11 @@ pub use error::QueryError;
 pub(super) use output::{OutputBody, body as output_body};
 use {
     crate::{
-        data::Row, executor::context::RowContext, plan::QueryPlan, result::Result, store::GStore,
+        data::Row,
+        executor::context::{RowContext, StatementContext},
+        plan::QueryPlan,
+        result::Result,
+        store::GStore,
     },
     std::rc::Rc,
 };
@@ -46,30 +50,34 @@ struct LabeledRows<'a> {
 
 pub fn execute_with_labels<'a, T>(
     storage: &'a T,
-    query: &'a QueryPlan,
+    stmt_context: StatementContext<'a>,
     filter_context: Option<Rc<RowContext<'a>>>,
+    query: &'a QueryPlan,
 ) -> Result<(Vec<String>, QueryIter<'a>)>
 where
     T: GStore,
 {
-    execute_query(storage, query, filter_context).map(|LabeledRows { labels, rows }| (labels, rows))
+    execute_query(storage, stmt_context, filter_context, query)
+        .map(|LabeledRows { labels, rows }| (labels, rows))
 }
 
 pub fn execute<'a, T>(
     storage: &'a T,
-    query: &'a QueryPlan,
+    stmt_context: StatementContext<'a>,
     filter_context: Option<Rc<RowContext<'a>>>,
+    query: &'a QueryPlan,
 ) -> Result<QueryIter<'a>>
 where
     T: GStore,
 {
-    execute_query(storage, query, filter_context).map(|LabeledRows { rows, .. }| rows)
+    execute_query(storage, stmt_context, filter_context, query).map(|LabeledRows { rows, .. }| rows)
 }
 
 fn execute_query<'a, T>(
     storage: &'a T,
-    query: &'a QueryPlan,
+    stmt_context: StatementContext<'a>,
     filter_context: Option<Rc<RowContext<'a>>>,
+    query: &'a QueryPlan,
 ) -> Result<LabeledRows<'a>>
 where
     T: GStore,
@@ -77,7 +85,7 @@ where
     match query {
         QueryPlan::Project(project) => {
             let project::ProjectedRows { labels, rows, .. } =
-                project::execute(storage, project, filter_context)?;
+                project::execute(storage, stmt_context, filter_context, project)?;
             let rows = rows.map(|row| row.map(|(.., row)| row));
 
             Ok(LabeledRows {
@@ -85,13 +93,19 @@ where
                 rows: Box::new(rows),
             })
         }
-        QueryPlan::Values(values) => values::execute(values),
-        QueryPlan::SelectOrderBy(order_by) => {
-            order_by::select::execute(storage, order_by, filter_context)
+        QueryPlan::Values(values) => {
+            values::execute(storage, stmt_context, filter_context.as_ref(), values)
         }
-        QueryPlan::ValuesOrderBy(order_by) => order_by::values::execute(order_by),
-        QueryPlan::Distinct(distinct) => distinct::execute(storage, distinct, filter_context),
-        QueryPlan::Offset(offset) => offset::execute(storage, offset, filter_context),
-        QueryPlan::Limit(limit) => limit::execute(storage, limit, filter_context),
+        QueryPlan::SelectOrderBy(order_by) => {
+            order_by::select::execute(storage, stmt_context, filter_context, order_by)
+        }
+        QueryPlan::ValuesOrderBy(order_by) => {
+            order_by::values::execute(storage, stmt_context, filter_context.as_ref(), order_by)
+        }
+        QueryPlan::Distinct(distinct) => {
+            distinct::execute(storage, stmt_context, filter_context, distinct)
+        }
+        QueryPlan::Offset(offset) => offset::execute(storage, stmt_context, filter_context, offset),
+        QueryPlan::Limit(limit) => limit::execute(storage, stmt_context, filter_context, limit),
     }
 }

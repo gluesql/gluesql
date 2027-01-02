@@ -1,18 +1,25 @@
+mod alter_table;
+mod index;
+
 use {
     super::{
         error::StorageError,
-        migration::{ensure_storage_format_version_supported, initialize_storage_format_version},
+        migration::{ensure_current_version, open_database},
     },
     bincode::{deserialize, serialize},
     gluesql_core::data::{Key, Schema, Value},
-    redb::{Builder, Database, ReadableTable, TableDefinition, WriteTransaction},
-    std::path::Path,
+    redb::{
+        Database, MultimapTableHandle, ReadableDatabase, ReadableTable, TableDefinition,
+        WriteTransaction,
+    },
+    std::{collections::HashSet, path::Path},
     uuid::Uuid,
 };
 
-pub(super) const SCHEMA_TABLE_NAME: &str = "__SCHEMA__";
+const SCHEMA_TABLE_NAME: &str = "__SCHEMA__";
 pub(super) const STORAGE_META_TABLE_NAME: &str = "__GLUESQL_META__";
-const SCHEMA_TABLE: TableDefinition<&str, Vec<u8>> = TableDefinition::new(SCHEMA_TABLE_NAME);
+pub(super) const SCHEMA_TABLE: TableDefinition<&str, Vec<u8>> =
+    TableDefinition::new(SCHEMA_TABLE_NAME);
 
 type Result<T> = std::result::Result<T, StorageError>;
 type RedbRowIter<'a> = Box<dyn Iterator<Item = Result<(Key, Vec<Value>)>> + 'a>;
@@ -32,18 +39,7 @@ pub struct StorageCore {
 
 impl StorageCore {
     pub fn new<P: AsRef<Path>>(filename: P) -> Result<Self> {
-        let path = filename.as_ref();
-        let db = if path.exists() {
-            let db = Database::open(path)?;
-            ensure_storage_format_version_supported(&db)?;
-            db
-        } else {
-            let db = Builder::new()
-                .create_with_file_format_v3(true)
-                .create(path)?;
-            initialize_storage_format_version(&db)?;
-            db
-        };
+        let db = open_database(filename.as_ref())?;
 
         Ok(Self {
             db,
@@ -52,7 +48,7 @@ impl StorageCore {
     }
 
     pub fn from_database(db: Database) -> Result<Self> {
-        ensure_storage_format_version_supported(&db)?;
+        ensure_current_version(&db)?;
 
         Ok(Self {
             db,
@@ -60,9 +56,22 @@ impl StorageCore {
         })
     }
 
+    pub(super) fn close(mut self) -> Result<()> {
+        self.rollback()?;
+        self.db.close()?;
+
+        Ok(())
+    }
+
     fn data_table_def(table_name: &str) -> Result<TableDefinition<'_, &'static [u8], Vec<u8>>> {
-        if matches!(table_name, SCHEMA_TABLE_NAME | STORAGE_META_TABLE_NAME) {
+        if matches!(table_name, SCHEMA_TABLE_NAME | STORAGE_META_TABLE_NAME)
+            || table_name.starts_with(index::INDEX_TABLE_PREFIX)
+        {
             return Err(StorageError::ReservedTableName(table_name.to_owned()));
+        }
+
+        if table_name.contains('/') {
+            return Err(StorageError::TableNameContainsSlash(table_name.to_owned()));
         }
 
         Ok(TableDefinition::new(table_name))
@@ -93,7 +102,13 @@ impl StorageCore {
 // Store
 impl StorageCore {
     pub fn fetch_all_schemas(&self) -> Result<Vec<Schema>> {
-        let txn = self.txn()?;
+        match &self.state {
+            TransactionState::Active { txn, .. } => Self::fetch_all_schemas_in_txn(txn),
+            TransactionState::None => Self::fetch_all_schemas_in_txn(&self.db.begin_write()?),
+        }
+    }
+
+    fn fetch_all_schemas_in_txn(txn: &WriteTransaction) -> Result<Vec<Schema>> {
         let table = txn.open_table(SCHEMA_TABLE)?;
 
         table
@@ -107,19 +122,20 @@ impl StorageCore {
     }
 
     pub fn fetch_schema(&self, table_name: &str) -> Result<Option<Schema>> {
-        let schema = match &self.state {
-            TransactionState::Active { txn, .. } => txn
-                .open_table(SCHEMA_TABLE)?
-                .get(table_name)?
-                .map(|v| deserialize(&v.value())),
-            TransactionState::None => self
-                .db
-                .begin_write()?
-                .open_table(SCHEMA_TABLE)?
-                .get(table_name)?
-                .map(|v| deserialize(&v.value())),
+        match &self.state {
+            TransactionState::Active { txn, .. } => Self::fetch_schema_in_txn(txn, table_name),
+            TransactionState::None => {
+                Self::fetch_schema_in_txn(&self.db.begin_write()?, table_name)
+            }
         }
-        .transpose()?;
+    }
+
+    fn fetch_schema_in_txn(txn: &WriteTransaction, table_name: &str) -> Result<Option<Schema>> {
+        let schema = txn
+            .open_table(SCHEMA_TABLE)?
+            .get(table_name)?
+            .map(|v| deserialize(&v.value()))
+            .transpose()?;
 
         Ok(schema)
     }
@@ -164,7 +180,7 @@ impl StorageCore {
         let table_def = Self::data_table_def(table_name)?;
         let table = read_txn.open_table(table_def)?;
 
-        let rows = table.range::<&[u8]>(..)?.map(|entry| -> Result<_> {
+        let rows = table.range_owned(..)?.map(|entry| -> Result<_> {
             let value = entry?.1.value();
             let (key, row): (Key, Vec<Value>) = deserialize(&value)?;
 
@@ -180,6 +196,21 @@ impl StorageCore {
     pub fn insert_schema(&mut self, schema: &Schema) -> Result<()> {
         let data_def = Self::data_table_def(&schema.table_name)?;
         let txn = self.txn_mut()?;
+
+        if !schema.indexes.is_empty() {
+            let tables = txn
+                .list_multimap_tables()?
+                .map(|table| table.name().to_owned())
+                .collect::<HashSet<_>>();
+
+            for index in &schema.indexes {
+                let name = index::index_table_name(&schema.table_name, &index.name);
+                if !tables.contains(&name) {
+                    return Err(StorageError::ConflictMissingIndexTableOnSchemaInsert(name));
+                }
+            }
+        }
+
         let mut table = txn.open_table(SCHEMA_TABLE)?;
         let value = serialize(&schema)?;
         table.insert(schema.table_name.as_str(), value)?;
@@ -191,6 +222,13 @@ impl StorageCore {
     pub fn delete_schema(&mut self, table_name: &str) -> Result<()> {
         let table_def = Self::data_table_def(table_name)?;
         let txn = self.txn_mut()?;
+        let schema = Self::fetch_schema_in_txn(txn, table_name)?;
+        if let Some(schema) = schema {
+            for index in schema.indexes {
+                let name = index::index_table_name(table_name, &index.name);
+                txn.delete_multimap_table(index::IndexTableDefinition::new(&name))?;
+            }
+        }
         let mut table = txn.open_table(SCHEMA_TABLE)?;
         table.remove(table_name)?;
         txn.delete_table(table_def)?;
@@ -201,6 +239,11 @@ impl StorageCore {
     pub fn append_data(&mut self, table_name: &str, rows: Vec<Vec<Value>>) -> Result<()> {
         let table_def = Self::data_table_def(table_name)?;
         let txn = self.txn_mut()?;
+        if let Some(schema) =
+            Self::fetch_schema_in_txn(txn, table_name)?.filter(|s| !s.indexes.is_empty())
+        {
+            return self.append_indexed_data(&schema, rows);
+        }
         let mut table = txn.open_table(table_def)?;
 
         for row in rows {
@@ -217,6 +260,11 @@ impl StorageCore {
     pub fn insert_data(&mut self, table_name: &str, rows: Vec<(Key, Vec<Value>)>) -> Result<()> {
         let table_def = Self::data_table_def(table_name)?;
         let txn = self.txn_mut()?;
+        if let Some(schema) =
+            Self::fetch_schema_in_txn(txn, table_name)?.filter(|s| !s.indexes.is_empty())
+        {
+            return self.insert_indexed_data(&schema, rows);
+        }
         let mut table = txn.open_table(table_def)?;
 
         for (key, row) in rows {
@@ -232,6 +280,11 @@ impl StorageCore {
     pub fn delete_data(&mut self, table_name: &str, keys: Vec<Key>) -> Result<()> {
         let table_def = Self::data_table_def(table_name)?;
         let txn = self.txn_mut()?;
+        if let Some(schema) =
+            Self::fetch_schema_in_txn(txn, table_name)?.filter(|s| !s.indexes.is_empty())
+        {
+            return self.delete_indexed_data(&schema, keys);
+        }
         let mut table = txn.open_table(table_def)?;
 
         for key in keys {

@@ -3,7 +3,11 @@ use {
     super::{JoinCandidateGroup, JoinCandidates, inner, left_outer},
     crate::{
         data::{Key, Row},
-        executor::{context::RowContext, evaluate::evaluate, filter::check_expr},
+        executor::{
+            context::{RowContext, StatementContext},
+            evaluate::evaluate,
+            filter::check_expr,
+        },
         plan::{ExprPlan, HashJoinInputPlan, HashJoinPlan},
         result::Result,
         store::GStore,
@@ -14,8 +18,9 @@ use {
 
 pub(super) fn execute<'a, T: GStore>(
     storage: &'a T,
-    plan: &'a HashJoinPlan,
+    stmt_context: StatementContext<'a>,
     filter_context: Option<&Rc<RowContext<'a>>>,
+    plan: &'a HashJoinPlan,
 ) -> Result<JoinCandidates<'a>> {
     let HashJoinPlan {
         input,
@@ -25,17 +30,22 @@ pub(super) fn execute<'a, T: GStore>(
         right_filter,
     } = plan;
     let SelectedRows { mut sources, rows } = match input {
-        HashJoinInputPlan::Source(source_plan) => source::execute(storage, source_plan)?
-            .rows(None)?
-            .into_selected(None),
-        HashJoinInputPlan::InnerJoin(join) => inner::execute(storage, join, filter_context)?,
+        HashJoinInputPlan::Source(source_plan) => {
+            source::execute(storage, stmt_context, source_plan)?
+                .rows(filter_context.map(Rc::clone))?
+                .into_selected(None)
+        }
+        HashJoinInputPlan::InnerJoin(join) => {
+            inner::execute(storage, stmt_context, filter_context, join)?
+        }
         HashJoinInputPlan::LeftOuterJoin(join) => {
-            left_outer::execute(storage, join, filter_context)?
+            left_outer::execute(storage, stmt_context, filter_context, join)?
         }
     };
-    let right = source::execute(storage, right)?;
+    let right = source::execute(storage, stmt_context, right)?;
     let (rows_map, right_source) = build_rows(
         storage,
+        stmt_context,
         right,
         filter_context,
         right_key,
@@ -56,8 +66,14 @@ pub(super) fn execute<'a, T: GStore>(
             ))),
             None => Some(Rc::clone(&left)),
         };
-        let rows = evaluate(storage, evaluation_context.as_ref(), None, input_key)
-            .and_then(|evaluated| Key::try_from(evaluated).map(|key| rows_map.get(&key).cloned()));
+        let rows = evaluate(
+            storage,
+            stmt_context,
+            evaluation_context.as_ref(),
+            None,
+            input_key,
+        )
+        .and_then(|evaluated| Key::try_from(evaluated).map(|key| rows_map.get(&key).cloned()));
         let rows: Box<dyn Iterator<Item = Result<Row>> + 'a> = match rows {
             Ok(Some(rows)) => Box::new(rows.into_iter().map(Ok)),
             Ok(None) => Box::new(iter::empty()),
@@ -76,6 +92,7 @@ pub(super) fn execute<'a, T: GStore>(
 
 fn build_rows<'a, T: GStore>(
     storage: &'a T,
+    stmt_context: StatementContext<'a>,
     source: source::PreparedSource<'a>,
     filter_context: Option<&Rc<RowContext<'a>>>,
     right_key: &'a ExprPlan,
@@ -89,12 +106,13 @@ fn build_rows<'a, T: GStore>(
             Cow::Borrowed(&row),
             filter_context.map(Rc::clone),
         ));
-        let key: Key = evaluate(storage, Some(&context), None, right_key)?.try_into()?;
+        let key: Key =
+            evaluate(storage, stmt_context, Some(&context), None, right_key)?.try_into()?;
         if matches!(key, Key::None) {
             continue;
         }
         let pass = match right_filter {
-            Some(expr) => check_expr(storage, Some(&context), None, expr)?,
+            Some(expr) => check_expr(storage, stmt_context, Some(&context), None, expr)?,
             None => true,
         };
         if pass {

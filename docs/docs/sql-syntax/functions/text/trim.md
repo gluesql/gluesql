@@ -8,7 +8,7 @@ The `TRIM` function in SQL is used to remove leading, trailing, or both leading 
 TRIM([LEADING | TRAILING | BOTH] [removal_string] FROM target_string)
 ```
 
-If `LEADING`, `TRAILING`, or `BOTH` is not specified, `TRIM` function will remove both leading and trailing spaces.
+If `LEADING`, `TRAILING`, or `BOTH` is not specified, the `TRIM` function works like `BOTH`. If `removal_string` is not specified, it removes spaces.
 
 ## Examples
 

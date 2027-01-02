@@ -1,23 +1,23 @@
 use {
     super::{
         alter::{
-            CreateTableOptions, alter_table, create_index, create_table, delete_function,
-            drop_table, insert_function,
+            CreateTableOptions, alter_table, create_table, delete_function, drop_table,
+            insert_function,
         },
+        context::StatementContext,
         delete::delete,
         fetch::fetch,
         insert::insert,
         query, select,
         update::Update,
-        validate::{ColumnValidation, validate_unique},
     },
     crate::{
         ast::{BinaryOperator, DataType, Dictionary, Literal, Variable},
-        data::{Key, Row, SCHEMALESS_DOC_COLUMN, Schema, Value},
+        data::{Key, Row, SCHEMALESS_DOC_COLUMN, Value},
         plan::{
             DictionarySourcePlan, ExprPlan, FilterInputPlan, FilterPlan, ProjectInputPlan,
-            ProjectPlan, ProjectionPlan, QueryPlan, SelectItemPlan, SourcePlan, StatementPlan,
-            TableAliasPlan,
+            ProjectPlan, ProjectionPlan, QueryPlan, SchemaMapPlan, SchemaPlan, SelectItemPlan,
+            SourcePlan, StatementPlan, StatementPlanKind, TableAliasPlan,
         },
         result::{Error, Result},
         store::{GStore, GStoreMut},
@@ -34,6 +34,9 @@ use {
 
 #[derive(ThisError, Serialize, Debug, PartialEq, Eq)]
 pub enum ExecuteError {
+    #[error("unplanned schema map")]
+    UnplannedSchemaMap,
+
     #[error("table not found: {0}")]
     TableNotFound(String),
 
@@ -104,42 +107,28 @@ pub enum PayloadVariable {
     Version(String),
 }
 
+/// Executes a prepared statement without planning or automatic transaction handling.
+///
+/// Use [`Glue::execute_prepared`](crate::prelude::Glue::execute_prepared) to manage the
+/// transaction automatically. SQL transaction statements still perform their
+/// explicit BEGIN, COMMIT, or ROLLBACK operation.
 pub fn execute<T: GStore + GStoreMut>(
     storage: &mut T,
     statement: &StatementPlan,
 ) -> Result<Payload> {
-    if matches!(
-        statement,
-        StatementPlan::StartTransaction | StatementPlan::Rollback | StatementPlan::Commit
-    ) {
-        return execute_inner(storage, statement);
-    }
+    let SchemaMapPlan::Planned(schema_map) = &statement.schema_map else {
+        return Err(ExecuteError::UnplannedSchemaMap.into());
+    };
 
-    let autocommit = storage.begin(true)?;
-    let result = execute_inner(storage, statement);
+    let stmt_context = StatementContext {
+        functions: &statement.functions,
+        schema_map,
+    };
 
-    if !autocommit {
-        return result;
-    }
-
-    match result {
-        Ok(payload) => storage.commit().map(|()| payload),
-        Err(error) => {
-            storage.rollback()?;
-
-            Err(error)
-        }
-    }
-}
-
-fn execute_inner<T: GStore + GStoreMut>(
-    storage: &mut T,
-    statement: &StatementPlan,
-) -> Result<Payload> {
-    match statement {
+    match &statement.kind {
         //- Modification
         //-- Tables
-        StatementPlan::CreateTable {
+        StatementPlanKind::CreateTable {
             name,
             columns,
             if_not_exists,
@@ -150,7 +139,7 @@ fn execute_inner<T: GStore + GStoreMut>(
         } => {
             let options = CreateTableOptions {
                 target_table_name: name,
-                column_defs: columns.as_ref().map(Vec::as_slice),
+                columns,
                 if_not_exists: *if_not_exists,
                 source,
                 engine,
@@ -158,78 +147,84 @@ fn execute_inner<T: GStore + GStoreMut>(
                 comment,
             };
 
-            create_table(storage, options).map(|()| Payload::Create)
+            create_table(storage, stmt_context, options).map(|()| Payload::Create)
         }
-        StatementPlan::DropTable {
+        StatementPlanKind::DropTable {
             names,
             if_exists,
             cascade,
             ..
-        } => drop_table(storage, names, *if_exists, *cascade).map(Payload::DropTable),
-        StatementPlan::AlterTable { name, operation } => {
-            alter_table(storage, name, operation).map(|()| Payload::AlterTable)
+        } => drop_table(storage, stmt_context, names, *if_exists, *cascade).map(Payload::DropTable),
+        StatementPlanKind::AlterTable { name, operation } => {
+            alter_table(storage, stmt_context, name, operation).map(|()| Payload::AlterTable)
         }
-        StatementPlan::CreateIndex {
+        StatementPlanKind::CreateIndex {
             name,
             table_name,
             column,
-        } => create_index(storage, table_name, name, column).map(|()| Payload::CreateIndex),
-        StatementPlan::DropIndex { name, table_name } => storage
+        } => storage
+            .create_index(table_name, name, column)
+            .map(|()| Payload::CreateIndex),
+        StatementPlanKind::DropIndex { name, table_name } => storage
             .drop_index(table_name, name)
             .map(|()| Payload::DropIndex),
         //- Transaction
-        StatementPlan::StartTransaction => storage.begin(false).map(|_| Payload::StartTransaction),
-        StatementPlan::Commit => storage.commit().map(|()| Payload::Commit),
-        StatementPlan::Rollback => storage.rollback().map(|()| Payload::Rollback),
+        StatementPlanKind::StartTransaction => {
+            storage.begin(false).map(|_| Payload::StartTransaction)
+        }
+        StatementPlanKind::Commit => storage.commit().map(|()| Payload::Commit),
+        StatementPlanKind::Rollback => storage.rollback().map(|()| Payload::Rollback),
         //-- Rows
-        StatementPlan::Insert {
+        StatementPlanKind::Insert {
             table_name,
             columns,
             source,
-            table_columns,
-        } => insert(storage, table_name, columns, source, table_columns).map(Payload::Insert),
-        StatementPlan::Update {
+        } => insert(storage, stmt_context, table_name, columns, source).map(Payload::Insert),
+        StatementPlanKind::Update {
             table_name,
             selection,
             assignments,
         } => {
-            let Schema {
+            let SchemaPlan {
                 column_defs,
                 foreign_keys,
                 ..
-            } = storage
-                .fetch_schema(table_name)?
+            } = stmt_context
+                .schema_map
+                .get(table_name)
                 .ok_or_else(|| ExecuteError::TableNotFound(table_name.to_owned()))?;
 
             let all_columns = column_defs.as_deref().map_or_else(
                 || Rc::from(vec![SCHEMALESS_DOC_COLUMN.to_owned()]),
                 |columns| columns.iter().map(|col_def| col_def.name.clone()).collect(),
             );
-            let columns_to_update: Vec<String> = assignments
-                .iter()
-                .map(|assignment| assignment.id.clone())
-                .collect();
 
-            let update = Update::new(storage, table_name, assignments, column_defs.as_deref())?;
+            let update = Update::new(
+                storage,
+                stmt_context,
+                table_name,
+                assignments,
+                column_defs.as_deref(),
+            )?;
 
-            let foreign_keys = Rc::new(foreign_keys);
+            let foreign_keys = Rc::new(foreign_keys.clone());
 
-            let rows = fetch(storage, table_name, all_columns, selection.as_ref())?
-                .map(|item| {
-                    let (key, row) = item?;
-                    let row = update.apply(row, foreign_keys.as_ref())?;
+            let rows = fetch(
+                storage,
+                stmt_context,
+                table_name,
+                all_columns,
+                selection.as_ref(),
+            )?
+            .map(|item| {
+                let (key, row) = item?;
+                let row = update.apply(row, foreign_keys.as_ref())?;
 
-                    Ok((key, row))
-                })
-                .collect::<Result<Vec<(Key, Row)>>>()?;
+                Ok((key, row))
+            })
+            .collect::<Result<Vec<(Key, Row)>>>()?;
 
-            if let Some(column_defs) = column_defs {
-                let column_validation =
-                    ColumnValidation::SpecifiedColumns(&column_defs, columns_to_update);
-                let rows = rows.iter().map(|(_, row)| row.values.as_slice());
-
-                validate_unique(storage, table_name, &column_validation, rows)?;
-            }
+            update.validate_unique(&rows)?;
 
             let num_rows = rows.len();
             let rows = rows
@@ -241,27 +236,29 @@ fn execute_inner<T: GStore + GStoreMut>(
                 .insert_data(table_name, rows)
                 .map(|()| Payload::Update(num_rows))
         }
-        StatementPlan::Delete {
+        StatementPlanKind::Delete {
             table_name,
             selection,
-        } => delete(storage, table_name, selection.as_ref()),
+        } => delete(storage, stmt_context, table_name, selection.as_ref()),
 
         //- Selection
-        StatementPlan::Query(query) => select::execute(storage, query),
-        StatementPlan::ShowColumns { table_name } => {
-            let Schema { column_defs, .. } = storage
-                .fetch_schema(table_name)?
+        StatementPlanKind::Query(query) => select::execute(storage, stmt_context, query),
+        StatementPlanKind::ShowColumns { table_name } => {
+            let SchemaPlan { column_defs, .. } = stmt_context
+                .schema_map
+                .get(table_name)
                 .ok_or_else(|| ExecuteError::TableNotFound(table_name.to_owned()))?;
 
             let output: Vec<(String, DataType)> = column_defs
+                .as_deref()
                 .unwrap_or_default()
-                .into_iter()
-                .map(|key| (key.name, key.data_type))
+                .iter()
+                .map(|key| (key.name.clone(), key.data_type.clone()))
                 .collect();
 
             Ok(Payload::ShowColumns(output))
         }
-        StatementPlan::ShowIndexes(table_name) => {
+        StatementPlanKind::ShowIndexes(table_name) => {
             let query = QueryPlan::Project(ProjectPlan {
                 projection: ProjectionPlan::SelectItems(vec![SelectItemPlan::Wildcard]),
                 input: ProjectInputPlan::Filter(FilterPlan {
@@ -282,7 +279,7 @@ fn execute_inner<T: GStore + GStoreMut>(
                 }),
             });
 
-            let (labels, rows) = query::execute_with_labels(storage, &query, None)?;
+            let (labels, rows) = query::execute_with_labels(storage, stmt_context, None, &query)?;
             let rows = rows
                 .map(|row| Ok::<_, Error>(row?.into_values()))
                 .collect::<Result<Vec<_>>>()?;
@@ -293,7 +290,7 @@ fn execute_inner<T: GStore + GStoreMut>(
 
             Ok(Payload::Select { labels, rows })
         }
-        StatementPlan::ShowVariable(variable) => match variable {
+        StatementPlanKind::ShowVariable(variable) => match variable {
             Variable::Tables => {
                 let query = QueryPlan::Project(ProjectPlan {
                     projection: ProjectionPlan::SelectItems(vec![SelectItemPlan::Expr {
@@ -309,7 +306,7 @@ fn execute_inner<T: GStore + GStoreMut>(
                     })),
                 });
 
-                let table_names = query::execute(storage, &query, None)?
+                let table_names = query::execute(storage, stmt_context, None, &query)?
                     .map(|row| Ok::<_, Error>(row?.into_values()))
                     .collect::<Result<Vec<Vec<Value>>>>()?
                     .iter()
@@ -337,14 +334,35 @@ fn execute_inner<T: GStore + GStoreMut>(
                 Ok(payload)
             }
         },
-        StatementPlan::CreateFunction {
+        StatementPlanKind::CreateFunction {
             or_replace,
             name,
             args,
             return_,
         } => insert_function(storage, name, args, *or_replace, return_).map(|()| Payload::Create),
-        StatementPlan::DropFunction { if_exists, names } => {
+        StatementPlanKind::DropFunction { if_exists, names } => {
             delete_function(storage, names, *if_exists).map(|()| Payload::DropFunction)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use {
+        super::ExecuteError,
+        crate::{
+            mock::MockStorage,
+            query_builder::{Build, table},
+            result::Error,
+        },
+    };
+
+    #[test]
+    fn execute() {
+        let mut storage = MockStorage::default();
+        let statement = table("Item").select().build().unwrap();
+        let actual = super::execute(&mut storage, &statement);
+        let expected = Err(Error::Execute(ExecuteError::UnplannedSchemaMap));
+        assert_eq!(actual, expected);
     }
 }

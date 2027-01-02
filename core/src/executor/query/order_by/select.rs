@@ -10,7 +10,7 @@ use {
         ast::{Literal, UnaryOperator},
         data::{Row, Value},
         executor::{
-            context::{AggregateValues, RowContext},
+            context::{AggregateValues, RowContext, StatementContext},
             evaluate::evaluate,
         },
         plan::{ExprPlan, OrderByExprPlan, SelectOrderByPlan},
@@ -23,8 +23,9 @@ use {
 
 pub(crate) fn execute<'a, T>(
     storage: &'a T,
-    plan: &'a SelectOrderByPlan,
+    stmt_context: StatementContext<'a>,
     filter_context: Option<Rc<RowContext<'a>>>,
+    plan: &'a SelectOrderByPlan,
 ) -> Result<LabeledRows<'a>>
 where
     T: GStore,
@@ -35,14 +36,22 @@ where
         labels,
         rows,
         table_alias,
-    } = project::execute(storage, input, filter_context)?;
-    let rows = sort(storage, sort_context.as_ref(), rows, table_alias, exprs)?;
+    } = project::execute(storage, stmt_context, filter_context, input)?;
+    let rows = sort(
+        storage,
+        stmt_context,
+        sort_context.as_ref(),
+        rows,
+        table_alias,
+        exprs,
+    )?;
 
     Ok(LabeledRows { labels, rows })
 }
 
 fn sort<'a, T>(
     storage: &'a T,
+    stmt_context: StatementContext<'a>,
     context: Option<&Rc<RowContext<'a>>>,
     rows: impl Iterator<Item = Result<(Option<Rc<AggregateValues>>, Option<Rc<RowContext<'a>>>, Row)>>
     + 'a,
@@ -124,10 +133,14 @@ where
             .map(|(sort_type, asc)| {
                 match sort_type {
                     SortType::Value(value) => Ok(value),
-                    SortType::Expr(expr) => {
-                        evaluate(storage, filter_context.as_ref(), aggregated.as_ref(), expr)?
-                            .try_into()
-                    }
+                    SortType::Expr(expr) => evaluate(
+                        storage,
+                        stmt_context,
+                        filter_context.as_ref(),
+                        aggregated.as_ref(),
+                        expr,
+                    )?
+                    .try_into(),
                 }?
                 .try_into()
                 .map(|key| (key, asc))

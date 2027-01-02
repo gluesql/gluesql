@@ -27,7 +27,7 @@ CREATE INDEX idx_cast ON Test (CAST(id AS TEXT));
 -- @expect: ok
 
 CREATE INDEX idx_literal ON Test (100);
--- @expect: error Alter.IndexExprRequiresColumnReference
+-- @expect: error Planner.IndexExprRequiresColumnReference
 
 SELECT id, num, name FROM Test;
 -- @expect-index: none
@@ -97,3 +97,11 @@ SHOW INDEXES FROM Test;
 -- | TABLE_NAME: Str | INDEX_NAME: Str | ORDER: Str | EXPRESSION: Str | UNIQUENESS: Bool |
 -- | --------------- | --------------- | ---------- | --------------- | ---------------- |
 -- | "Test"          | "idx_name"      | "BOTH"     | "num + 1"       | false            |
+
+-- A surviving index still refers to num after the preceding column is removed.
+SELECT num, name FROM Test WHERE num + 1 = 3;
+-- @expect-index: idx_name = 3
+-- @expect:
+-- | num: I64 | name: Str |
+-- | -------- | --------- |
+-- | 2        | "Hello"   |

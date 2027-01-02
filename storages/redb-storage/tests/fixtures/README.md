@@ -1,40 +1,14 @@
-# redb fixture files
+# redb migration fixtures
 
-This directory stores binary test fixtures for migration tests.
+Directory names refer to the GlueSQL storage format. Each SQL file records the
+writer, input data and SHA-256 of its paired database.
 
-## Pairing rule
+| Fixture | redb file format | Behavior under test |
+| --- | --- | --- |
+| `v1/defaults.redb` | v2 | Reject the physical format without changing the file. |
+| `v3/current_ambiguous.redb` | v3 | Reject the old GlueSQL format without rewriting an ambiguous schema. |
+| `v5/indexed.redb` | v3 | Migrate to v6 and preserve the rows and index. |
 
-Each `.redb` file must be paired with a `.sql` sidecar that documents:
-
-- how the fixture was generated
-- which schema/schemaless scenario it contains
-- representative SQL queries and expected outcomes after migration
-
-Example pair:
-
-- `v1/mixed_schema_schemaless.redb`
-- `v1/mixed_schema_schemaless.sql`
-
-## Version directories
-
-`v1/` — storage format v1 (no `__GLUESQL_META__` table; legacy row serialisation).
-
-`v2/` — storage format v2 (`__GLUESQL_META__` version=2; redb file format v2; `(Key, Vec<Value>)` row serialisation).
-
-## Fixture provenance
-
-`v1/mixed_schema_schemaless.redb` was generated from commit `266c214d` in a detached
-`git worktree`, using `gluesql-redb-storage` with SQL statements listed in the sidecar.
-
-SHA-256:
-
-`984f4d5e77da49914e1a8eb5e5f666c9b6253a671747878749da264a6e956415`
-
----
-
-`v2/mixed_schema_schemaless.redb` was generated from commit `2545eccb` using raw
-`redb` + `bincode` (no GlueSQL storage API) as documented in the sidecar.
-
-SHA-256:
-
-`60ce479d89d16d1f0d39a0ce75835ede12b9e99dad78bd5b1e4cb41b5fe0c17b`
+The historical writer and build instructions for the v1 and v3 fixtures are in
+`storages/redb-storage/tests/fixtures/{generate.rs,README.md}` at commit
+`85975331aa10cd92eaf179e382469fb0df9c6dc4`.

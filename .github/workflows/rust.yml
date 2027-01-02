@@ -13,6 +13,17 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  msrv:
+    name: MSRV
+    runs-on: ubuntu-latest
+    env:
+      RUSTUP_TOOLCHAIN: "1.94.0"
+    steps:
+      - uses: actions/checkout@v6
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo "+$RUSTUP_TOOLCHAIN" check --workspace --all-features --locked
+
   clippy_workspace:
     name: Clippy
     runs-on: ubuntu-latest
@@ -48,7 +59,7 @@ jobs:
           cargo test -p gluesql-macros --verbose
           cargo test -p gluesql-core --verbose
           cargo test -p gluesql-cli --verbose
-          cargo test -p gluesql --lib --bins --tests --examples --verbose --no-default-features --features "gluesql_memory_storage gluesql_sled_storage gluesql-redb-storage"
+          cargo test -p gluesql --lib --bins --tests --examples --verbose --no-default-features --features "gluesql_memory_storage gluesql-redb-storage"
 
   run_storage_tests:
     name: Run storage tests
@@ -65,9 +76,8 @@ jobs:
           cargo test -p gluesql-parquet-storage --verbose
           cargo test -p gluesql-file-storage --verbose
           cargo test -p gluesql-redb-storage --verbose
-          cargo test -p gluesql_sled_storage --verbose -- --skip sled_transaction_timeout
-          cargo test -p gluesql_sled_storage sled_transaction_timeout --verbose -- --test-threads=1
-          cargo test -p gluesql_sled_storage --benches
+          cargo test -p gluesql-sqlite-storage --verbose
+          cargo test -p gluesql-slatedb-storage --verbose
 
   run_mongostorage_tests:
     name: Run MongoStorage tests
@@ -135,7 +145,5 @@ jobs:
           cargo run --package gluesql --example hello_world
           cargo run --package gluesql --example api_usage
           cargo run --package gluesql --example memory_storage_usage
-          cargo run --package gluesql --example sled_multi_threaded
-          cargo run --package gluesql --example using_config
           cargo run --package gluesql --example hello_query_builder
           cargo run --package gluesql --example parameter_binding
