@@ -184,6 +184,7 @@ pub fn execute<T: GStore + GStoreMut>(
             table_name,
             selection,
             assignments,
+            primary_key,
         } => {
             let SchemaPlan {
                 column_defs,
@@ -208,6 +209,11 @@ pub fn execute<T: GStore + GStoreMut>(
             )?;
 
             let foreign_keys = Rc::new(foreign_keys.clone());
+            // Unique validation identifies rows by their scan keys, which can
+            // differ from the logical primary key used for a point lookup.
+            let primary_key = primary_key
+                .as_ref()
+                .filter(|_| !update.requires_unique_scan());
 
             let rows = fetch(
                 storage,
@@ -215,6 +221,7 @@ pub fn execute<T: GStore + GStoreMut>(
                 table_name,
                 all_columns,
                 selection.as_ref(),
+                primary_key,
             )?
             .map(|item| {
                 let (key, row) = item?;
@@ -239,7 +246,14 @@ pub fn execute<T: GStore + GStoreMut>(
         StatementPlanKind::Delete {
             table_name,
             selection,
-        } => delete(storage, stmt_context, table_name, selection.as_ref()),
+            primary_key,
+        } => delete(
+            storage,
+            stmt_context,
+            table_name,
+            selection.as_ref(),
+            primary_key.as_ref(),
+        ),
 
         //- Selection
         StatementPlanKind::Query(query) => select::execute(storage, stmt_context, query),

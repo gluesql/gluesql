@@ -21,6 +21,7 @@ use {
 };
 
 mod lookup;
+mod mutation;
 
 pub fn plan(mut statement: StatementPlan) -> Result<StatementPlan> {
     let SchemaMapPlan::Planned(schema_map) = &statement.schema_map else {
@@ -28,10 +29,24 @@ pub fn plan(mut statement: StatementPlan) -> Result<StatementPlan> {
     };
 
     let planner = PrimaryKeyPlanner { schema_map };
-    statement.kind = match statement.kind {
-        StatementPlanKind::Query(query) => StatementPlanKind::Query(planner.query(None, query)),
-        kind => kind,
-    };
+    if let StatementPlanKind::Update {
+        table_name,
+        selection,
+        primary_key,
+        ..
+    }
+    | StatementPlanKind::Delete {
+        table_name,
+        selection,
+        primary_key,
+    } = &mut statement.kind
+    {
+        *primary_key = schema_map
+            .get(table_name)
+            .and_then(|schema| mutation::mutation_key(schema, table_name, selection.as_ref()?));
+    } else if let StatementPlanKind::Query(query) = statement.kind {
+        statement.kind = StatementPlanKind::Query(planner.query(None, query));
+    }
     Ok(statement)
 }
 
@@ -1682,12 +1697,12 @@ mod tests {
             "ambiguous nested contexts:\n{sql}"
         );
 
-        let sql = "DELETE FROM Player WHERE id = 1;";
+        let sql = "DELETE FROM Player WHERE name = 1;";
         let actual = plan(&storage, sql);
         let expected = StatementPlan::from(Statement::Delete {
             table_name: "Player".to_owned(),
             selection: Some(Expr::BinaryOp {
-                left: Box::new(Expr::Identifier("id".to_owned())),
+                left: Box::new(Expr::Identifier("name".to_owned())),
                 op: BinaryOperator::Eq,
                 right: Box::new(Expr::Literal(Literal::Number(1.into()))),
             }),

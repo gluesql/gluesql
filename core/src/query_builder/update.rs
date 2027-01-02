@@ -92,6 +92,7 @@ impl Build for UpdateSetNode<'_> {
             table_name,
             assignments,
             selection,
+            primary_key: None,
         }
         .into())
     }

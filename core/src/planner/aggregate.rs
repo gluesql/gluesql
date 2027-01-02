@@ -641,6 +641,7 @@ mod tests {
     fn binds_update_and_delete_expr_subqueries() {
         let actual = parse_and_plan("UPDATE Target SET count = (SELECT COUNT(*) FROM Source)");
         let expected: StatementPlan = StatementPlanKind::Update {
+            primary_key: None,
             table_name: "Target".to_owned(),
             assignments: vec![AssignmentPlan {
                 id: "count".to_owned(),
@@ -656,6 +657,7 @@ mod tests {
         let actual =
             parse_and_plan("UPDATE Target SET count = 1 WHERE id = (SELECT COUNT(*) FROM Source)");
         let expected: StatementPlan = StatementPlanKind::Update {
+            primary_key: None,
             table_name: "Target".to_owned(),
             assignments: vec![AssignmentPlan {
                 id: "count".to_owned(),
@@ -674,6 +676,7 @@ mod tests {
 
         let actual = parse_and_plan("DELETE FROM Target WHERE id = (SELECT COUNT(*) FROM Source)");
         let expected: StatementPlan = StatementPlanKind::Delete {
+            primary_key: None,
             table_name: "Target".to_owned(),
             selection: Some(ExprPlan::BinaryOp {
                 left: Box::new(ExprPlan::Identifier("id".to_owned())),

@@ -177,18 +177,14 @@ impl<'a, T: GStore> Update<'a, T> {
         Ok(Row { columns, values })
     }
 
-    pub(super) fn validate_unique(&self, rows: &[(Key, Row)]) -> Result<()> {
-        let Some(column_defs) = self.column_defs else {
-            return Ok(());
-        };
+    pub(super) fn requires_unique_scan(&self) -> bool {
+        self.updated_unique_columns().next().is_some()
+    }
 
-        let unique_columns = column_defs
-            .iter()
-            .enumerate()
-            .filter(|(_, column)| {
-                column.unique.is_some() && self.fields.iter().any(|field| field.id == column.name)
-            })
-            .map(|(index, column)| (index, column.name.clone()))
+    pub(super) fn validate_unique(&self, rows: &[(Key, Row)]) -> Result<()> {
+        let unique_columns = self
+            .updated_unique_columns()
+            .map(|(index, name)| (index, name.to_owned()))
             .collect();
 
         let values = rows.iter().map(|(_, row)| row.values.as_slice());
@@ -215,5 +211,16 @@ impl<'a, T: GStore> Update<'a, T> {
         }
 
         Ok(())
+    }
+
+    fn updated_unique_columns(&self) -> impl Iterator<Item = (usize, &str)> {
+        self.column_defs
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .filter(|(_, column)| {
+                column.unique.is_some() && self.fields.iter().any(|field| field.id == column.name)
+            })
+            .map(|(index, column)| (index, column.name.as_str()))
     }
 }

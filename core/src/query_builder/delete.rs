@@ -39,6 +39,7 @@ impl Build for DeleteNode<'_> {
         Ok(StatementPlanKind::Delete {
             table_name,
             selection,
+            primary_key: None,
         }
         .into())
     }

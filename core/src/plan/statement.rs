@@ -30,6 +30,7 @@ pub use {
 
 use {
     crate::ast::{self, ForeignKey, Variable},
+    crate::data::Key,
     serde::{Deserialize, Serialize},
 };
 
@@ -55,10 +56,14 @@ pub enum StatementPlanKind {
         table_name: String,
         assignments: Vec<AssignmentPlan>,
         selection: Option<ExprPlan>,
+        #[serde(default)]
+        primary_key: Option<Key>,
     },
     Delete {
         table_name: String,
         selection: Option<ExprPlan>,
+        #[serde(default)]
+        primary_key: Option<Key>,
     },
     CreateTable {
         if_not_exists: bool,
@@ -132,6 +137,7 @@ impl From<ast::Statement> for StatementPlanKind {
                 table_name,
                 assignments: assignments.into_iter().map(Into::into).collect(),
                 selection: selection.map(Into::into),
+                primary_key: None,
             },
             ast::Statement::Delete {
                 table_name,
@@ -139,6 +145,7 @@ impl From<ast::Statement> for StatementPlanKind {
             } => Self::Delete {
                 table_name,
                 selection: selection.map(Into::into),
+                primary_key: None,
             },
             ast::Statement::CreateTable {
                 if_not_exists,

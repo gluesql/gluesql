@@ -5,6 +5,7 @@ use {
     },
     crate::{
         ast::{BinaryOperator, ForeignKey, ReferentialAction},
+        data::Key,
         executor::context::StatementContext,
         plan::ExprPlan,
         result::Result,
@@ -29,6 +30,7 @@ pub fn delete<T: GStore + GStoreMut>(
     stmt_context: StatementContext<'_>,
     table_name: &str,
     selection: Option<&ExprPlan>,
+    primary_key: Option<&Key>,
 ) -> Result<Payload> {
     let columns = Rc::from(fetch_columns(stmt_context, table_name)?);
     let referencings = fetch_referencings(stmt_context.schema_map, table_name)
@@ -41,7 +43,14 @@ pub fn delete<T: GStore + GStoreMut>(
         .collect::<Result<Vec<_>>>()?;
 
     let mut keys = Vec::new();
-    for item in fetch(storage, stmt_context, table_name, columns, selection)? {
+    for item in fetch(
+        storage,
+        stmt_context,
+        table_name,
+        columns,
+        selection,
+        primary_key,
+    )? {
         let (key, row) = item?;
 
         for (referencing, columns) in &referencings {
@@ -73,6 +82,7 @@ pub fn delete<T: GStore + GStoreMut>(
                 referencing_table_name,
                 Rc::clone(columns),
                 Some(expr),
+                None,
             )?;
 
             let referencing_row_exists = referencing_rows.next().transpose()?.is_some();
