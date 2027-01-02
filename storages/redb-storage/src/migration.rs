@@ -1,25 +1,72 @@
-mod v1_to_v2;
-mod v2_to_v3;
+mod error;
+
+pub(super) use error::MigrationError;
 
 use {
     crate::{
-        core::{SCHEMA_TABLE_NAME, STORAGE_META_TABLE_NAME},
+        core::{SCHEMA_TABLE, STORAGE_META_TABLE_NAME},
         error::StorageError,
     },
-    gluesql_core::error::{Error, Result},
-    redb::{Database, ReadTransaction, ReadableTable, TableDefinition, WriteTransaction},
-    std::path::Path,
+    gluesql_core::error::Result,
+    redb::{
+        ConcurrencyMode, Database, DatabaseError, ReadOnlyDatabase, ReadableDatabase,
+        ReadableTable, ReadableTableMetadata, TableDefinition, TableError, backends::FileBackend,
+    },
+    std::{
+        fs::File,
+        io::{self, Seek},
+        path::Path,
+    },
+    tempfile::NamedTempFile,
 };
 
-/// `GlueSQL`'s redb storage format version.
-///
-/// This is stored in the `__GLUESQL_META__` table and is independent of both
-/// the redb crate version and redb's internal file format version. Storage
-/// format v3 keeps the v2 row serialization and requires redb file format v3.
-pub const REDB_STORAGE_FORMAT_VERSION: u32 = 3;
+/// V6 marks the explicit switch to redb 5. Schema, row and index bytes are
+/// unchanged from v5. Both versions use redb file format v3.
+pub const REDB_STORAGE_FORMAT_VERSION: u32 = 6;
 
-const V1_REDB_STORAGE_FORMAT_VERSION: u32 = 1;
-const V2_REDB_STORAGE_FORMAT_VERSION: u32 = 2;
+const META: TableDefinition<&str, u32> = TableDefinition::new(STORAGE_META_TABLE_NAME);
+const VERSION_KEY: &str = "storage_format_version";
+
+type StorageResult<T> = std::result::Result<T, StorageError>;
+
+#[derive(PartialEq, Eq)]
+enum StorageFormat {
+    V5,
+    Current,
+}
+
+pub(super) fn open_database(path: &Path) -> StorageResult<Database> {
+    if !path.try_exists()? {
+        let file = File::create_new(path)?;
+        let db = Database::builder().create_with_backend(FileBackend::new(file))?;
+        write_current_version(&db)?;
+
+        return Ok(db);
+    }
+
+    // Even a writable open without SQL writes can prevent redb 2 from reopening
+    // a v5 file. Check the same file handle before handing it to the writer.
+    let file = File::options().read(true).write(true).open(path)?;
+
+    if let Some(db) = open_read_only(&file)? {
+        ensure_current_version(&db)?;
+        db.close()?;
+    } else {
+        // Recover a disposable copy to inspect the version without changing the original.
+        let copy = temporary_copy(&file, path)?;
+        let recovered = Database::open(copy.path())?;
+        ensure_current_version(&recovered)?;
+    }
+
+    Ok(Database::builder().create_with_backend(FileBackend::new(file))?)
+}
+
+pub(super) fn ensure_current_version(db: &impl ReadableDatabase) -> StorageResult<()> {
+    match read_format(db)? {
+        StorageFormat::V5 => Err(MigrationError::MigrationRequired.into()),
+        StorageFormat::Current => Ok(()),
+    }
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct MigrationReport {
@@ -28,191 +75,145 @@ pub struct MigrationReport {
     pub rewritten_rows: usize,
 }
 
-const SCHEMA_TABLE: TableDefinition<&str, Vec<u8>> = TableDefinition::new(SCHEMA_TABLE_NAME);
-const STORAGE_META_TABLE: TableDefinition<&str, u32> =
-    TableDefinition::new(STORAGE_META_TABLE_NAME);
-const STORAGE_META_VERSION_KEY: &str = "storage_format_version";
-
-type StorageResult<T> = std::result::Result<T, StorageError>;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DetectedStorageFormatVersion {
-    V1,
-    V2,
-    V3,
-    UnsupportedNewer(u32),
-    Unsupported(u32),
+/// Upgrade a closed v5 database in place. Stop all processes using the file
+/// and verify a backup first. Only a successful upgrade replaces the file.
+pub fn migrate_to_latest<P: AsRef<Path>>(path: P) -> Result<MigrationReport> {
+    migrate(path.as_ref()).map_err(Into::into)
 }
 
-pub(super) fn initialize_storage_format_version(db: &Database) -> StorageResult<()> {
-    let txn = db.begin_write()?;
-    write_storage_format_version(&txn, REDB_STORAGE_FORMAT_VERSION)?;
-    txn.commit()?;
+fn migrate(path: &Path) -> StorageResult<MigrationReport> {
+    // Replace the database itself, preserving any symlink used to reach it.
+    let path = path.canonicalize()?;
+    let file = File::options().read(true).write(true).open(&path)?;
 
-    Ok(())
+    if let Some(db) = open_read_only(&file)?
+        && read_format(&db)? == StorageFormat::Current
+    {
+        return migration_report(&db);
+    }
+
+    // Keep older writers out from the start of the copy through the rename.
+    file.try_lock().map_err(io::Error::from)?;
+    let copy = temporary_copy(&file, &path)?;
+
+    let mut builder = Database::builder();
+    builder.set_check_integrity_on_open(true);
+    let db = builder.open(copy.path())?;
+
+    let format = read_format(&db)?;
+    let report = migration_report(&db)?;
+
+    // Recovery may have revealed a current database. Leave the original alone.
+    if format == StorageFormat::Current {
+        return Ok(report);
+    }
+
+    write_current_version(&db)?;
+    db.close()?;
+
+    let checked = builder.open_read_only(copy.path())?;
+    ensure_current_version(&checked)?;
+    checked.close()?;
+
+    copy_permissions(&file, copy.as_file())?;
+    copy.as_file().sync_all()?;
+    copy.persist(path).map_err(|err| err.error)?;
+
+    Ok(report)
 }
 
-pub(super) fn ensure_storage_format_version_supported(db: &Database) -> StorageResult<()> {
-    match detect_storage_format_version(db)? {
-        DetectedStorageFormatVersion::V1 => Err(StorageError::MigrationRequired {
-            found: V1_REDB_STORAGE_FORMAT_VERSION,
-            expected: REDB_STORAGE_FORMAT_VERSION,
-        }),
-        DetectedStorageFormatVersion::V2 => Err(StorageError::MigrationRequired {
-            found: V2_REDB_STORAGE_FORMAT_VERSION,
-            expected: REDB_STORAGE_FORMAT_VERSION,
-        }),
-        DetectedStorageFormatVersion::V3 => Ok(()),
-        DetectedStorageFormatVersion::UnsupportedNewer(version) => {
-            Err(StorageError::UnsupportedNewerFormatVersion(version))
+fn copy_permissions(source: &File, target: &File) -> io::Result<()> {
+    let original = source.metadata()?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, fchown};
+
+        let current = target.metadata()?;
+        let uid = (current.uid() != original.uid()).then_some(original.uid());
+        let gid = (current.gid() != original.gid()).then_some(original.gid());
+
+        // Changing ownership can clear the setuid and setgid bits.
+        if uid.is_some() || gid.is_some() {
+            fchown(target, uid, gid)?;
         }
-        DetectedStorageFormatVersion::Unsupported(version) => {
-            Err(StorageError::UnsupportedFormatVersion(version))
+    }
+
+    target.set_permissions(original.permissions())
+}
+
+fn migration_report(db: &impl ReadableDatabase) -> StorageResult<MigrationReport> {
+    let unchanged_tables = match db.begin_read()?.open_table(SCHEMA_TABLE) {
+        Ok(table) => table.len()? as usize,
+        Err(TableError::TableDoesNotExist(_)) => 0,
+        Err(error) => return Err(error.into()),
+    };
+
+    Ok(MigrationReport {
+        unchanged_tables,
+        ..MigrationReport::default()
+    })
+}
+
+fn open_read_only(file: &File) -> StorageResult<Option<ReadOnlyDatabase>> {
+    // SingleWriter skips redb 2 allocator metadata, avoiding a copy of clean v5 files.
+    let backend = FileBackend::new(file.try_clone()?);
+    let mut builder = Database::builder();
+    builder.set_concurrency_mode(ConcurrencyMode::SingleWriter);
+
+    let result = match builder.open_read_only_with_backend(backend) {
+        // Retry with whole-file locking on platforms without byte-range locks.
+        Err(DatabaseError::Storage(redb::StorageError::Unsupported)) => {
+            let backend = FileBackend::new(file.try_clone()?);
+            Database::builder().open_read_only_with_backend(backend)
         }
+        result => result,
+    };
+
+    match result {
+        Ok(db) => Ok(Some(db)),
+        Err(DatabaseError::RepairAborted) => Ok(None),
+        Err(err) => Err(err.into()),
     }
 }
 
-pub fn migrate_to_latest<P: AsRef<Path>>(filename: P) -> Result<MigrationReport> {
-    let path = filename.as_ref();
-    if !path.exists() {
-        return Err(Error::StorageMsg(format!(
-            "[RedbStorage] storage path '{}' does not exist",
-            path.display()
-        )));
-    }
-    if !path.is_file() {
-        return Err(Error::StorageMsg(format!(
-            "[RedbStorage] storage path '{}' is not a file",
-            path.display()
-        )));
-    }
+fn temporary_copy(mut source: &File, path: &Path) -> StorageResult<NamedTempFile> {
+    let directory = path.parent().unwrap_or(Path::new("."));
+    let mut copy = NamedTempFile::new_in(directory)?;
 
-    let mut db = Database::open(path).map_err(StorageError::from)?;
-    migrate_database_to_latest(&mut db).map_err(Into::into)
+    source.rewind()?;
+    io::copy(&mut source, &mut copy)?;
+
+    Ok(copy)
 }
 
-fn migrate_database_to_latest(db: &mut Database) -> StorageResult<MigrationReport> {
-    match detect_storage_format_version(db)? {
-        DetectedStorageFormatVersion::V1 => {
-            // Phase 1: rewrite rows from GlueSQL v1 serialisation to v2 format.
-            let mut report = MigrationReport::default();
-            let txn = db.begin_write()?;
-            let table_names = list_user_table_names(&txn)?;
-            report.migrated_tables = table_names.len();
-
-            for table_name in &table_names {
-                let rewritten_rows = v1_to_v2::migrate_table_rows(&txn, table_name)?;
-                report.rewritten_rows += rewritten_rows;
-            }
-
-            txn.commit()?;
-
-            // Phase 2: upgrade redb internal file format v2 → v3.
-            v2_to_v3::migrate(db)?;
-
-            // Phase 3: record GlueSQL storage version 3.
-            let txn = db.begin_write()?;
-            write_storage_format_version(&txn, REDB_STORAGE_FORMAT_VERSION)?;
-            txn.commit()?;
-
-            Ok(report)
-        }
-        DetectedStorageFormatVersion::V2 => {
-            // GlueSQL row format is unchanged; only the redb file format needs upgrading.
-            let read_txn = db.begin_read()?;
-            let unchanged_tables = list_user_table_names_from_read(&read_txn)?.len();
-            drop(read_txn);
-
-            v2_to_v3::migrate(db)?;
-
-            let txn = db.begin_write()?;
-            write_storage_format_version(&txn, REDB_STORAGE_FORMAT_VERSION)?;
-            txn.commit()?;
-
-            Ok(MigrationReport {
-                migrated_tables: 0,
-                unchanged_tables,
-                rewritten_rows: 0,
-            })
-        }
-        DetectedStorageFormatVersion::V3 => {
-            let read_txn = db.begin_read()?;
-            let unchanged_tables = list_user_table_names_from_read(&read_txn)?.len();
-
-            Ok(MigrationReport {
-                migrated_tables: 0,
-                unchanged_tables,
-                rewritten_rows: 0,
-            })
-        }
-        DetectedStorageFormatVersion::UnsupportedNewer(version) => {
-            Err(StorageError::UnsupportedNewerFormatVersion(version))
-        }
-        DetectedStorageFormatVersion::Unsupported(version) => {
-            Err(StorageError::UnsupportedFormatVersion(version))
-        }
-    }
-}
-
-fn detect_storage_format_version(db: &Database) -> StorageResult<DetectedStorageFormatVersion> {
+fn read_format(db: &impl ReadableDatabase) -> StorageResult<StorageFormat> {
     let txn = db.begin_read()?;
-    match txn.open_table(STORAGE_META_TABLE) {
-        Ok(table) => {
-            let version = table
-                .get(STORAGE_META_VERSION_KEY)?
-                .map(|value| value.value())
-                .ok_or(StorageError::MissingFormatVersionMetadata)?;
+    let table = match txn.open_table(META) {
+        Ok(table) => table,
+        Err(TableError::TableDoesNotExist(_)) => return Err(MigrationError::LegacyFormat(1).into()),
+        Err(err) => return Err(err.into()),
+    };
 
-            Ok(match version {
-                V2_REDB_STORAGE_FORMAT_VERSION => DetectedStorageFormatVersion::V2,
-                REDB_STORAGE_FORMAT_VERSION => DetectedStorageFormatVersion::V3,
-                version if version > REDB_STORAGE_FORMAT_VERSION => {
-                    DetectedStorageFormatVersion::UnsupportedNewer(version)
-                }
-                version => DetectedStorageFormatVersion::Unsupported(version),
-            })
-        }
-        Err(redb::TableError::TableDoesNotExist(_)) => Ok(DetectedStorageFormatVersion::V1),
-        Err(err) => Err(err.into()),
+    let version = table
+        .get(VERSION_KEY)?
+        .ok_or(MigrationError::MissingFormatVersionMetadata)?
+        .value();
+
+    match version {
+        REDB_STORAGE_FORMAT_VERSION => Ok(StorageFormat::Current),
+        5 => Ok(StorageFormat::V5),
+        2..=4 => Err(MigrationError::LegacyFormat(version).into()),
+        0 | 1 => Err(MigrationError::UnsupportedFormatVersion(version).into()),
+        _ => Err(MigrationError::UnsupportedNewerFormatVersion(version).into()),
     }
 }
 
-fn list_user_table_names(txn: &WriteTransaction) -> StorageResult<Vec<String>> {
-    let table = txn.open_table(SCHEMA_TABLE)?;
-    let mut names = table
-        .iter()?
-        .map(|entry| {
-            let (table_name, _schema) = entry?;
-            Ok(table_name.value().to_owned())
-        })
-        .collect::<StorageResult<Vec<_>>>()?;
-    names.sort();
-
-    Ok(names)
-}
-
-fn list_user_table_names_from_read(txn: &ReadTransaction) -> StorageResult<Vec<String>> {
-    match txn.open_table(SCHEMA_TABLE) {
-        Ok(table) => {
-            let mut names = table
-                .iter()?
-                .map(|entry| {
-                    let (table_name, _schema) = entry?;
-                    Ok(table_name.value().to_owned())
-                })
-                .collect::<StorageResult<Vec<_>>>()?;
-            names.sort();
-
-            Ok(names)
-        }
-        Err(redb::TableError::TableDoesNotExist(_)) => Ok(Vec::new()),
-        Err(err) => Err(err.into()),
-    }
-}
-
-fn write_storage_format_version(txn: &WriteTransaction, version: u32) -> StorageResult<()> {
-    let mut table = txn.open_table(STORAGE_META_TABLE)?;
-    table.insert(STORAGE_META_VERSION_KEY, &version)?;
+fn write_current_version(db: &Database) -> StorageResult<()> {
+    let txn = db.begin_write()?;
+    txn.open_table(META)?
+        .insert(VERSION_KEY, REDB_STORAGE_FORMAT_VERSION)?;
+    txn.commit()?;
 
     Ok(())
 }

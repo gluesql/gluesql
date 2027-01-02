@@ -1,11 +1,13 @@
 use {
     crate::{
         ast::OrderByExpr,
-        data::{Key, Schema, SchemaIndex, SchemaIndexOrd, Value},
+        data::{
+            CustomFunction as StructCustomFunction, Key, Schema, SchemaIndex, SchemaIndexOrd, Value,
+        },
         result::{Error, Result},
         store::{
-            AlterTable, CustomFunction, CustomFunctionMut, Index, IndexMut, Metadata, Planner,
-            RowIter, Store, StoreMut, Transaction,
+            AlterTable, CustomFunction, CustomFunctionMut, Index, IndexMut, Metadata, NativeQuery,
+            Planner, RowIter, ScanColumns, Store, StoreMut, Transaction,
         },
     },
     std::collections::HashMap,
@@ -20,6 +22,7 @@ pub fn run(sql: &str) -> MockStorage {
 
     for parsed in parse(sql).unwrap() {
         let statement = translate(&parsed).unwrap().into();
+        let statement = storage.plan(statement).unwrap();
 
         execute(&mut storage, &statement).unwrap();
     }
@@ -30,11 +33,31 @@ pub fn run(sql: &str) -> MockStorage {
 #[derive(Default, Debug)]
 pub struct MockStorage {
     schema_map: HashMap<String, Schema>,
+    function_map: HashMap<String, StructCustomFunction>,
 }
 
-impl CustomFunction for MockStorage {}
+impl CustomFunction for MockStorage {
+    fn fetch_function<'a>(&'a self, name: &str) -> Result<Option<&'a StructCustomFunction>> {
+        Ok(self.function_map.get(&name.to_uppercase()))
+    }
 
-impl CustomFunctionMut for MockStorage {}
+    fn fetch_all_functions(&self) -> Result<Vec<&StructCustomFunction>> {
+        Ok(self.function_map.values().collect())
+    }
+}
+
+impl CustomFunctionMut for MockStorage {
+    fn insert_function(&mut self, function: StructCustomFunction) -> Result<()> {
+        self.function_map
+            .insert(function.func_name.to_uppercase(), function);
+        Ok(())
+    }
+
+    fn delete_function(&mut self, name: &str) -> Result<()> {
+        self.function_map.remove(&name.to_uppercase());
+        Ok(())
+    }
+}
 
 impl Store for MockStorage {
     fn fetch_schema(&self, table_name: &str) -> Result<Option<Schema>> {
@@ -51,9 +74,7 @@ impl Store for MockStorage {
     }
 
     fn fetch_all_schemas(&self) -> Result<Vec<Schema>> {
-        let msg = "[Storage] fetch_all_schemas not supported".to_owned();
-
-        Err(Error::StorageMsg(msg))
+        Ok(self.schema_map.values().cloned().collect())
     }
 
     fn fetch_data(&self, _table_name: &str, _key: &Key) -> Result<Option<Vec<Value>>> {
@@ -62,7 +83,11 @@ impl Store for MockStorage {
         ))
     }
 
-    fn scan_data<'a>(&'a self, _table_name: &str) -> Result<RowIter<'a>> {
+    fn scan_data<'a>(
+        &'a self,
+        _table_name: &str,
+        _columns: ScanColumns<'_>,
+    ) -> Result<RowIter<'a>> {
         Err(Error::StorageMsg(
             "[MockStorage] scan_data not supported".to_owned(),
         ))
@@ -124,6 +149,7 @@ impl IndexMut for MockStorage {
 impl Transaction for MockStorage {}
 impl Metadata for MockStorage {}
 impl Planner for MockStorage {}
+impl NativeQuery for MockStorage {}
 
 #[cfg(test)]
 mod tests {
@@ -131,10 +157,12 @@ mod tests {
         super::MockStorage,
         crate::{
             ast::{ColumnDef, Expr, OrderByExpr},
-            data::{Key, Schema, SchemaIndexOrd},
+            data::{CustomFunction as StructCustomFunction, Key, Schema, SchemaIndexOrd, Value},
             prelude::DataType,
-            store::{AlterTable, Index, IndexMut, Transaction},
-            store::{Store, StoreMut},
+            store::{
+                AlterTable, CustomFunction, CustomFunctionMut, Index, IndexMut, ScanColumns, Store,
+                StoreMut, Transaction,
+            },
         },
     };
 
@@ -143,14 +171,19 @@ mod tests {
         let mut storage = MockStorage::default();
 
         // Store & StoreMut
-        assert!(storage.scan_data("Foo").is_err());
+        assert!(storage.scan_data("Foo", ScanColumns::All).is_err());
         assert!(storage.fetch_data("Foo", &Key::None).is_err());
         assert!(storage.fetch_schema("__Err__").is_err());
-        assert!(storage.fetch_all_schemas().is_err());
+        assert_eq!(storage.fetch_all_schemas(), Ok(Vec::new()));
         assert!(storage.delete_schema("Foo").is_err());
         assert!(storage.append_data("Foo", Vec::new()).is_err());
         assert!(storage.insert_data("Foo", Vec::new()).is_err());
         assert!(storage.delete_data("Foo", Vec::new()).is_err());
+
+        // CustomFunction & CustomFunctionMut
+        assert_eq!(storage.fetch_function("Foo"), Ok(None));
+        assert_eq!(storage.fetch_all_functions(), Ok(Vec::new()));
+        assert_eq!(storage.delete_function("Foo"), Ok(()));
 
         // AlterTable
         assert!(storage.rename_schema("Foo", "Bar").is_err());
@@ -167,6 +200,7 @@ mod tests {
                         unique: None,
                         comment: None,
                     },
+                    Value::Null,
                 )
                 .is_err()
         );
@@ -201,6 +235,33 @@ mod tests {
         assert!(storage.commit().is_ok());
 
         assert!(matches!(storage.fetch_schema("Foo"), Ok(None)));
+    }
+
+    #[test]
+    fn custom_function() {
+        let mut storage = MockStorage::default();
+        let function = StructCustomFunction {
+            func_name: "Func".to_owned(),
+            args: Vec::new(),
+            body: Expr::Value(Value::I64(1)),
+        };
+
+        storage.insert_function(function.clone()).unwrap();
+        assert_eq!(storage.fetch_function("func"), Ok(Some(&function)));
+        assert_eq!(storage.fetch_all_functions(), Ok(vec![&function]));
+
+        let function = StructCustomFunction {
+            func_name: "FUNC".to_owned(),
+            body: Expr::Value(Value::I64(2)),
+            ..function
+        };
+        storage.insert_function(function.clone()).unwrap();
+        assert_eq!(storage.fetch_function("Func"), Ok(Some(&function)));
+        assert_eq!(storage.fetch_all_functions(), Ok(vec![&function]));
+
+        storage.delete_function("fUnC").unwrap();
+        assert_eq!(storage.fetch_function("func"), Ok(None));
+        assert_eq!(storage.fetch_all_functions(), Ok(Vec::new()));
     }
 
     #[test]

@@ -1,15 +1,11 @@
 use {
     super::context::Context,
-    crate::{
-        ast::ColumnDef,
-        data::Schema,
-        plan::{ExprPlan, FunctionExprPlan, QueryPlan, SourcePlan, TableAliasPlan},
-    },
-    std::rc::Rc,
+    crate::plan::{ExprPlan, FunctionPlan, QueryPlan, SchemaPlan, SourcePlan},
+    std::{borrow::Cow, rc::Rc},
 };
 
 pub trait Planner<'a> {
-    fn get_schema(&self, name: &str) -> Option<&'a Schema>;
+    fn get_schema(&self, name: &str) -> Option<&'a SchemaPlan>;
 
     fn query(&self, outer_context: Option<Rc<Context<'a>>>, query: QueryPlan) -> QueryPlan;
 
@@ -191,14 +187,14 @@ pub trait Planner<'a> {
                 last_field,
             },
             ExprPlan::Function(func) => match *func {
-                FunctionExprPlan::Cast { expr, data_type } => {
-                    ExprPlan::Function(Box::new(FunctionExprPlan::Cast {
+                FunctionPlan::Cast { expr, data_type } => {
+                    ExprPlan::Function(Box::new(FunctionPlan::Cast {
                         expr: self.subquery_expr(outer_context, expr),
                         data_type,
                     }))
                 }
-                FunctionExprPlan::Extract { field, expr } => {
-                    ExprPlan::Function(Box::new(FunctionExprPlan::Extract {
+                FunctionPlan::Extract { field, expr } => {
+                    ExprPlan::Function(Box::new(FunctionPlan::Extract {
                         field,
                         expr: self.subquery_expr(outer_context, expr),
                     }))
@@ -219,34 +215,32 @@ pub trait Planner<'a> {
         next: Option<Rc<Context<'a>>>,
         source: &SourcePlan,
     ) -> Option<Rc<Context<'a>>> {
-        let (name, alias) = match source {
+        let columns = match source {
             SourcePlan::Table(table) => {
-                let alias = table
-                    .alias
-                    .as_ref()
-                    .map(|TableAliasPlan { name, .. }| name.clone());
+                let Some(SchemaPlan {
+                    column_defs: Some(column_defs),
+                    ..
+                }) = self.get_schema(&table.name)
+                else {
+                    return next;
+                };
 
-                (&table.name, alias)
+                column_defs
+                    .iter()
+                    .map(|column| Cow::Borrowed(column.name.as_str()))
+                    .collect()
             }
+            SourcePlan::Native(native) => native
+                .columns
+                .iter()
+                .map(|column| Cow::Owned(column.name.clone()))
+                .collect(),
             SourcePlan::Derived(_) | SourcePlan::Series(_) | SourcePlan::Dictionary(_) => {
                 return next;
             }
         };
 
-        let Some(Schema { column_defs, .. }) = self.get_schema(name) else {
-            return next;
-        };
-
-        let Some(column_defs) = column_defs else {
-            return next;
-        };
-
-        let columns = column_defs
-            .iter()
-            .map(|ColumnDef { name, .. }| name.as_str())
-            .collect::<Vec<_>>();
-
-        let context = Context::new(alias.unwrap_or_else(|| name.to_owned()), columns, next);
+        let context = Context::new(source.alias_name().to_owned(), columns, next);
         Some(Rc::new(context))
     }
 }

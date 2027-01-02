@@ -2,7 +2,7 @@ use {
     super::aggregation::{self, AggregatedRows},
     crate::{
         executor::{
-            context::{AggregateContext, RowContext},
+            context::{AggregateContext, RowContext, StatementContext},
             filter::check_expr,
         },
         plan::HavingPlan,
@@ -14,14 +14,16 @@ use {
 
 pub(super) fn execute<'a, T>(
     storage: &'a T,
-    plan: &'a HavingPlan,
+    stmt_context: StatementContext<'a>,
     filter_context: Option<&Rc<RowContext<'a>>>,
+    plan: &'a HavingPlan,
 ) -> Result<AggregatedRows<'a>>
 where
     T: GStore,
 {
     let HavingPlan { input, expr } = plan;
-    let AggregatedRows { sources, rows } = aggregation::execute(storage, input, filter_context)?;
+    let AggregatedRows { sources, rows } =
+        aggregation::execute(storage, stmt_context, filter_context, input)?;
     let mut filtered = Vec::new();
 
     for aggregate_context in rows {
@@ -36,7 +38,13 @@ where
             (None, None) => None,
         };
 
-        if check_expr(storage, context.as_ref(), aggregated.as_ref(), expr)? {
+        if check_expr(
+            storage,
+            stmt_context,
+            context.as_ref(),
+            aggregated.as_ref(),
+            expr,
+        )? {
             filtered.push(AggregateContext { aggregated, next });
         }
     }

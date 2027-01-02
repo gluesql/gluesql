@@ -3,7 +3,7 @@ use {
         ast::*,
         plan::{
             AggregationInputPlan, AggregationPlan, ExprPlan, HavingPlan, ProjectInputPlan,
-            ProjectPlan, QueryPlan, SourcePlan, StatementPlan, TableAccessPlan,
+            ProjectPlan, QueryPlan, SourcePlan, StatementPlan, StatementPlanKind, TableAccessPlan,
         },
         prelude::{Glue, Payload, Result},
         store::{GStore, GStoreMut, Planner},
@@ -11,6 +11,7 @@ use {
     pretty_assertions::assert_eq,
 };
 
+pub(crate) mod assertions;
 pub mod macros;
 
 pub fn test_indexes(statement: &StatementPlan, indexes: Option<Vec<TableAccessPlan>>) {
@@ -49,11 +50,19 @@ fn find_indexes(statement: &StatementPlan) -> Vec<&TableAccessPlan> {
 
     fn find_source_indexes(source: &SourcePlan) -> Vec<&TableAccessPlan> {
         match source {
-            SourcePlan::Table(table) if table.access != TableAccessPlan::FullScan => {
+            SourcePlan::Table(table)
+                if !matches!(
+                    &table.access,
+                    TableAccessPlan::FullScan | TableAccessPlan::ProjectedScan { .. }
+                ) =>
+            {
                 vec![&table.access]
             }
             SourcePlan::Derived(derived) => find_query_indexes(&derived.query),
-            SourcePlan::Table(_) | SourcePlan::Series(_) | SourcePlan::Dictionary(_) => Vec::new(),
+            SourcePlan::Table(_)
+            | SourcePlan::Series(_)
+            | SourcePlan::Dictionary(_)
+            | SourcePlan::Native(_) => Vec::new(),
         }
     }
 
@@ -93,8 +102,8 @@ fn find_indexes(statement: &StatementPlan) -> Vec<&TableAccessPlan> {
             .unwrap_or_default()
     }
 
-    match statement {
-        StatementPlan::Query(query) => find_query_indexes(query),
+    match &statement.kind {
+        StatementPlanKind::Query(query) => find_query_indexes(query),
         _ => vec![],
     }
 }
@@ -135,7 +144,7 @@ pub fn type_match(expected: &[DataType], found: Result<Payload>) {
 ///
 /// To see how to use it,
 /// * [tests/memory_storage.rs](https://github.com/gluesql/gluesql/blob/main/storages/memory-storage/tests/memory_storage.rs)
-/// * [tests/sled_storage.rs](https://github.com/gluesql/gluesql/blob/main/storages/sled-storage/tests/sled_storage.rs)
+/// * [tests/redb_storage.rs](https://github.com/gluesql/gluesql/blob/main/storages/redb-storage/tests/redb_storage.rs)
 ///
 /// Actual test cases are in [test-suite/src/](https://github.com/gluesql/gluesql/blob/main/test-suite/src/),
 /// not in `/tests/`.

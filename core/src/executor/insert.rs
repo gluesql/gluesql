@@ -4,8 +4,9 @@ mod schemaless;
 mod values;
 
 use crate::{
-    data::{Key, Schema, Value},
-    plan::QueryPlan,
+    data::{Key, Value},
+    executor::context::StatementContext,
+    plan::{QueryPlan, SchemaPlan},
     result::Result,
     store::{GStore, GStoreMut},
 };
@@ -18,28 +19,32 @@ enum RowsData {
 
 pub fn insert<T: GStore + GStoreMut>(
     storage: &mut T,
+    stmt_context: StatementContext<'_>,
     table_name: &str,
     columns: &[String],
     source: &QueryPlan,
 ) -> Result<usize> {
-    let Schema {
+    let SchemaPlan {
         column_defs,
         foreign_keys,
         ..
-    } = storage
-        .fetch_schema(table_name)?
+    } = stmt_context
+        .schema_map
+        .get(table_name)
         .ok_or_else(|| InsertError::TableNotFound(table_name.to_owned()))?;
+    let column_defs = column_defs.as_deref();
 
     let rows = match column_defs {
+        None => schemaless::fetch_rows(storage, stmt_context, source).map(RowsData::Append),
         Some(column_defs) => schemaful::fetch_rows(
             storage,
+            stmt_context,
             table_name,
             column_defs,
             columns,
+            foreign_keys.clone(),
             source,
-            foreign_keys,
         ),
-        None => schemaless::fetch_rows(storage, source).map(RowsData::Append),
     }?;
 
     match rows {

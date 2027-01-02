@@ -4,6 +4,16 @@ CREATE TABLE Allegro (
 );
 -- @expect: ok
 
+-- @name: A repeated primary key rejects the entire multi-row INSERT
+INSERT INTO Allegro VALUES (1, 'first'), (2, 'middle'), (1, 'last');
+-- @expect: error Insert.DuplicateEntryOnPrimaryKeyField
+-- @json: {"I64": 1}
+
+SELECT id, name FROM Allegro;
+-- @expect:
+-- | id  | name |
+-- | --- | ---- |
+
 INSERT INTO Allegro VALUES (1, 'hello'), (3, 'world');
 -- @expect: payload Insert
 -- @json: 2
@@ -20,6 +30,10 @@ SELECT id, name FROM Allegro WHERE id = 1
 -- | id: I64 | name: Str |
 -- | ------- | --------- |
 -- | 1       | "hello"   |
+
+-- @name: PRIMARY KEY lookup propagates expression evaluation errors
+SELECT id FROM Allegro WHERE id = 1 / 0;
+-- @expect: error Evaluate.DivisorShouldNotBeZero
 
 -- @name: missing PRIMARY KEY lookup returns an empty result
 SELECT id, name FROM Allegro WHERE id = 999
@@ -99,7 +113,7 @@ INSERT INTO Strslice VALUES (SUBSTR(SUBSTR('foo', 1), 1));
 
 -- @name: PRIMARY KEY includes UNIQUE constraint
 INSERT INTO Allegro VALUES (1, 'another hello');
--- @expect: error Validate.DuplicateEntryOnPrimaryKeyField
+-- @expect: error Insert.DuplicateEntryOnPrimaryKeyField
 -- @json:
 -- {
 --   "I64": 1

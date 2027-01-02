@@ -1,25 +1,31 @@
 mod ddl;
 mod expr;
+mod function;
 mod projection;
 mod query;
+mod schema;
 
 pub use {
-    ddl::AlterTableOperationPlan,
-    expr::{
-        AggregateExprPlan, AggregateFunctionPlan, CountArgExprPlan, ExprPlan, FunctionExprPlan,
-        plan_scalar_expr,
+    ddl::{
+        AlterTableOperationPlan, ColumnDefPlan, CreateTableColumnsPlan, DefaultExpr,
+        OperateFunctionArgPlan,
     },
+    expr::{
+        AggregateExprPlan, AggregateFunctionPlan, CountArgExprPlan, ExprPlan, plan_scalar_expr,
+    },
+    function::{CustomFunctionPlan, FunctionPlan},
     projection::{ProjectionPlan, SelectItemPlan},
     query::{
         AggregationInputPlan, AggregationPlan, DerivedSourcePlan, DictionarySourcePlan,
         DistinctInputPlan, DistinctPlan, FilterInputPlan, FilterPlan, HashJoinInputPlan,
         HashJoinPlan, HavingPlan, IndexPredicatePlan, InnerJoinInputPlan, InnerJoinPlan,
         JoinConditionInputPlan, JoinConditionPlan, LeftOuterJoinInputPlan, LeftOuterJoinPlan,
-        LimitInputPlan, LimitPlan, NestedLoopJoinInputPlan, NestedLoopJoinPlan, OffsetInputPlan,
-        OffsetPlan, OrderByExprPlan, ProjectInputPlan, ProjectPlan, QueryPlan, SelectOrderByPlan,
-        SeriesSourcePlan, SourcePlan, TableAccessPlan, TableAliasPlan, TableSourcePlan,
-        ValuesOrderByPlan, ValuesPlan,
+        LimitInputPlan, LimitPlan, NativeColumnPlan, NativeSourcePlan, NestedLoopJoinInputPlan,
+        NestedLoopJoinPlan, OffsetInputPlan, OffsetPlan, OrderByExprPlan, ProjectInputPlan,
+        ProjectPlan, QueryPlan, SelectOrderByPlan, SeriesSourcePlan, SourcePlan, TableAccessPlan,
+        TableAliasPlan, TableSourcePlan, ValuesOrderByPlan, ValuesPlan,
     },
+    schema::{SchemaMap, SchemaMapPlan, SchemaPlan},
 };
 
 use {
@@ -28,7 +34,14 @@ use {
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum StatementPlan {
+pub struct StatementPlan {
+    pub kind: StatementPlanKind,
+    pub functions: Vec<CustomFunctionPlan>,
+    pub schema_map: SchemaMapPlan,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum StatementPlanKind {
     ShowColumns {
         table_name: String,
     },
@@ -50,7 +63,7 @@ pub enum StatementPlan {
     CreateTable {
         if_not_exists: bool,
         name: String,
-        columns: Option<Vec<ast::ColumnDef>>,
+        columns: CreateTableColumnsPlan,
         source: Option<Box<QueryPlan>>,
         engine: Option<String>,
         foreign_keys: Vec<ForeignKey>,
@@ -97,7 +110,7 @@ pub struct AssignmentPlan {
     pub value: ExprPlan,
 }
 
-impl From<ast::Statement> for StatementPlan {
+impl From<ast::Statement> for StatementPlanKind {
     fn from(statement: ast::Statement) -> Self {
         match statement {
             ast::Statement::ShowColumns { table_name } => Self::ShowColumns { table_name },
@@ -135,15 +148,27 @@ impl From<ast::Statement> for StatementPlan {
                 engine,
                 foreign_keys,
                 comment,
-            } => Self::CreateTable {
-                if_not_exists,
-                name,
-                columns,
-                source: source.map(|query| Box::new((*query).into())),
-                engine,
-                foreign_keys,
-                comment,
-            },
+            } => {
+                let columns = columns.map(|columns| columns.into_iter().map(Into::into).collect());
+                let columns = if source.is_some() {
+                    CreateTableColumnsPlan::Unplanned { columns }
+                } else {
+                    columns.map_or(
+                        CreateTableColumnsPlan::Schemaless,
+                        CreateTableColumnsPlan::Columns,
+                    )
+                };
+
+                Self::CreateTable {
+                    if_not_exists,
+                    name,
+                    columns,
+                    source: source.map(|query| Box::new((*query).into())),
+                    engine,
+                    foreign_keys,
+                    comment,
+                }
+            }
             ast::Statement::CreateFunction {
                 or_replace,
                 name,
@@ -198,5 +223,86 @@ impl From<ast::Assignment> for AssignmentPlan {
             id,
             value: value.into(),
         }
+    }
+}
+
+impl From<StatementPlanKind> for StatementPlan {
+    fn from(kind: StatementPlanKind) -> Self {
+        Self {
+            kind,
+            functions: Vec::new(),
+            schema_map: SchemaMapPlan::Unplanned,
+        }
+    }
+}
+
+impl From<ast::Statement> for StatementPlan {
+    fn from(statement: ast::Statement) -> Self {
+        StatementPlanKind::from(statement).into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use {
+        super::{CreateTableColumnsPlan, StatementPlanKind},
+        crate::{
+            ast::{DataType, Literal},
+            parse_sql::parse,
+            plan::{ColumnDefPlan, ExprPlan, QueryPlan, ValuesPlan},
+            translate::translate,
+        },
+    };
+
+    #[test]
+    fn create_table_columns() {
+        let test = |sql: &str, columns, source: Option<QueryPlan>| {
+            let parsed = parse(sql).expect(sql);
+            let actual = StatementPlanKind::from(translate(&parsed[0]).expect(sql));
+            let expected = StatementPlanKind::CreateTable {
+                if_not_exists: false,
+                name: "Item".to_owned(),
+                columns,
+                source: source.map(Box::new),
+                engine: None,
+                foreign_keys: Vec::new(),
+                comment: None,
+            };
+            assert_eq!(actual, expected, "{sql}");
+        };
+        let columns = vec![ColumnDefPlan {
+            name: "id".to_owned(),
+            data_type: DataType::Int,
+            nullable: true,
+            default: None,
+            unique: None,
+            comment: None,
+        }];
+        let source = QueryPlan::Values(ValuesPlan(vec![vec![ExprPlan::Literal(Literal::Number(
+            1.into(),
+        ))]]));
+
+        test(
+            "CREATE TABLE Item",
+            CreateTableColumnsPlan::Schemaless,
+            None,
+        );
+        test(
+            "CREATE TABLE Item (id INT)",
+            CreateTableColumnsPlan::Columns(columns.clone()),
+            None,
+        );
+        test(
+            "CREATE TABLE Item AS VALUES (1)",
+            CreateTableColumnsPlan::Unplanned { columns: None },
+            Some(source.clone()),
+        );
+        test(
+            "CREATE TABLE Item (id INT) AS VALUES (1)",
+            CreateTableColumnsPlan::Unplanned {
+                columns: Some(columns),
+            },
+            Some(source),
+        );
     }
 }

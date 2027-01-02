@@ -184,6 +184,7 @@ macro_rules! generate_store_tests {
         sql_case!(expr::concat);
         sql_case!(expr::between);
         sql_case!(expr::in_list);
+        sql_case!(expr::logical);
         sql_case!(expr::arrow);
         sql_case!(expr::long_arrow);
         sql_case!(expr::unary_operator);
@@ -262,7 +263,9 @@ macro_rules! generate_store_tests {
         sql_case!(migrate);
         sql_case!(nested_select);
         sql_case!(primary_key);
-        sql_case!(foreign_key);
+        sql_case!(foreign_key::create_table);
+        sql_case!(foreign_key::dml);
+        sql_case!(foreign_key::drop_table);
         sql_case!(series);
         sql_case!(nullable);
         sql_case!(nullable::text);
@@ -355,6 +358,7 @@ macro_rules! generate_store_tests {
         sql_case!(schemaless::project);
 
         rust_case!(store::insert_schema);
+        rust_case!(store::scan_data);
     };
 }
 
@@ -370,7 +374,8 @@ macro_rules! generate_alter_table_tests {
             };
         }
 
-        sql_case!(alter::alter_table::rename);
+        sql_case!(alter::alter_table::rename_table);
+        sql_case!(alter::alter_table::rename_column);
         sql_case!(alter::alter_table::add_drop);
     };
 }
@@ -387,7 +392,12 @@ macro_rules! generate_custom_function_tests {
             };
         }
 
-        sql_case!(custom_function);
+        sql_case!(custom_function::definition);
+        sql_case!(custom_function::arguments);
+        sql_case!(custom_function::recursion);
+        sql_case!(custom_function::subquery);
+        sql_case!(custom_function::scope);
+        sql_case!(custom_function::call_sites);
     };
 }
 
@@ -434,6 +444,8 @@ macro_rules! generate_transaction_tests {
         }
 
         sql_case!(transaction::basic);
+        sql_case!(transaction::dml);
+        sql_case!(transaction::error);
         sql_case!(transaction::table);
         sql_case!(transaction::dictionary);
         rust_case!(transaction::query_builder);
@@ -490,6 +502,7 @@ macro_rules! generate_transaction_index_tests {
 
         sql_case!(transaction::index::create);
         sql_case!(transaction::index::drop);
+        sql_case!(transaction::index::error);
     };
 }
 

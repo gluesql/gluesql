@@ -307,7 +307,7 @@ impl Interval {
             (Some(from), Some(to)) => {
                 Err(IntervalError::UnsupportedRange(format!("{from:?}"), format!("{to:?}")).into())
             }
-            (None, _) => Err(IntervalError::Unreachable.into()),
+            (None, _) => Err(IntervalError::MissingLeadingField(value.to_owned()).into()),
         }
     }
 }
@@ -537,5 +537,15 @@ mod tests {
         test!("-03:59:22.372", Hour to Second => -((3 * 3600 + 59 * 60 + 22) * 1000 + 372), milliseconds);
         test!("-09:33", Minute to Second => -(9 * 60 + 33), seconds);
         test!("-09:33.192", Minute to Second => -((9 * 60 + 33) * 1000 + 192), milliseconds);
+    }
+
+    #[test]
+    fn try_from_str_without_leading_field() {
+        let error = Interval::try_from_str("3 MONTHS 2 DAYS", None, None).unwrap_err();
+
+        assert_eq!(
+            error,
+            IntervalError::MissingLeadingField("3 MONTHS 2 DAYS".to_owned()).into(),
+        );
     }
 }

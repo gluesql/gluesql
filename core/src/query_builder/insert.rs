@@ -1,6 +1,10 @@
 use {
     super::{Build, ColumnList, ExprList, ExprNode, QueryBuilderError, QueryNode},
-    crate::{plan::StatementPlan, result::Result, row_conversion::ToGlueRow},
+    crate::{
+        plan::{StatementPlan, StatementPlanKind},
+        result::Result,
+        row_conversion::ToGlueRow,
+    },
     std::borrow::Cow,
 };
 
@@ -88,11 +92,12 @@ impl Build for InsertSourceNode<'_> {
         let columns = columns.map_or_else(|| Ok(vec![]), TryInto::try_into)?;
         let source = self.source.build_query_plan()?;
 
-        Ok(StatementPlan::Insert {
+        Ok(StatementPlanKind::Insert {
             table_name,
             columns,
             source,
-        })
+        }
+        .into())
     }
 }
 
@@ -103,7 +108,7 @@ mod tests {
         query_builder::{Build, QueryBuilderError, num, table, test, value},
         result::Error,
         row_conversion::ToGlueRow,
-        translate::{IntoParamLiteral, ParamLiteral},
+        translate::{IntoParamLiteral, ParamLiteral, ToParamLiteral},
     };
 
     #[test]
@@ -163,9 +168,9 @@ mod tests {
 
         fn to_glue_row(&self) -> Vec<ParamLiteral> {
             vec![
-                self.id.into_param_literal(),
-                self.name.clone().into_param_literal(),
-                self.in_stock.into_param_literal(),
+                self.id.to_param_literal(),
+                self.name.to_param_literal(),
+                self.in_stock.to_param_literal(),
             ]
         }
     }

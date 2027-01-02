@@ -131,3 +131,13 @@ SELECT RIGHT('Words', 1.1) AS test FROM SingleItem
 SELECT RIGHT('Words', -4) AS test FROM SingleItem
 -- @expect: error Evaluate.FunctionRequiresUSizeValue
 -- @json: "RIGHT"
+
+-- @name: LEFT and RIGHT count characters, not bytes
+SELECT
+    LEFT(CHR(233) || 'abc', 2) AS head,
+    RIGHT('ab' || CHR(233) || 'c', 2) AS tail
+FROM SingleItem
+-- @expect:
+-- | head: Str | tail: Str |
+-- | --------- | --------- |
+-- | "\u00e9a" | "\u00e9c" |

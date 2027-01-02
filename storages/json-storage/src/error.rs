@@ -46,4 +46,7 @@ pub enum JsonStorageError {
 
     #[error("json array type is required")]
     JsonArrayTypeRequired,
+
+    #[error("unexpected non-map row for schemaless table")]
+    UnexpectedNonMapRowForSchemalessTable,
 }

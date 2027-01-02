@@ -5,14 +5,19 @@ use {
     },
     crate::{
         data::Value,
+        executor::context::StatementContext,
         plan::{ProjectionPlan, QueryPlan},
         result::Result,
         store::GStore,
     },
 };
 
-pub(super) fn execute<T: GStore>(storage: &T, query: &QueryPlan) -> Result<Payload> {
-    let (labels, rows) = query::execute_with_labels(storage, query, None)?;
+pub(super) fn execute<T: GStore>(
+    storage: &T,
+    stmt_context: StatementContext<'_>,
+    query: &QueryPlan,
+) -> Result<Payload> {
+    let (labels, rows) = query::execute_with_labels(storage, stmt_context, None, query)?;
 
     if is_schemaless_map(query) {
         rows.map(|row| {

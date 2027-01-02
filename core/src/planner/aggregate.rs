@@ -1,5 +1,5 @@
 use {
-    super::expr::visit_mut_expr,
+    super::visit_mut::visit_mut_expr,
     crate::plan::{
         AggregateFunctionPlan, AggregationInputPlan, AggregationPlan, DistinctInputPlan,
         DistinctPlan, ExprPlan, FilterInputPlan, FilterPlan, HashJoinInputPlan, HashJoinPlan,
@@ -7,86 +7,40 @@ use {
         LeftOuterJoinInputPlan, LeftOuterJoinPlan, LimitInputPlan, LimitPlan,
         NestedLoopJoinInputPlan, NestedLoopJoinPlan, OffsetInputPlan, OffsetPlan, OrderByExprPlan,
         ProjectInputPlan, ProjectPlan, ProjectionPlan, QueryPlan, SelectItemPlan,
-        SelectOrderByPlan, SourcePlan, StatementPlan, ValuesOrderByPlan, ValuesPlan,
+        SelectOrderByPlan, SourcePlan, StatementPlan, StatementPlanKind, ValuesOrderByPlan,
+        ValuesPlan,
     },
     std::collections::HashMap,
 };
 
-pub fn plan(statement: StatementPlan) -> StatementPlan {
-    match statement {
-        StatementPlan::Query(mut query) => {
-            plan_query(&mut query);
-            StatementPlan::Query(query)
+pub fn plan(mut statement: StatementPlan) -> StatementPlan {
+    match &mut statement.kind {
+        StatementPlanKind::Query(query) | StatementPlanKind::Insert { source: query, .. } => {
+            plan_query(query);
         }
-        StatementPlan::Insert {
-            table_name,
-            columns,
-            mut source,
+        StatementPlanKind::CreateTable {
+            source: Some(query),
+            ..
+        } => plan_query(query),
+        StatementPlanKind::Update {
+            assignments,
+            selection,
+            ..
         } => {
-            plan_query(&mut source);
-            StatementPlan::Insert {
-                table_name,
-                columns,
-                source,
-            }
-        }
-        StatementPlan::CreateTable {
-            if_not_exists,
-            name,
-            columns,
-            mut source,
-            engine,
-            foreign_keys,
-            comment,
-        } => {
-            if let Some(source) = source.as_mut() {
-                plan_query(source);
-            }
-
-            StatementPlan::CreateTable {
-                if_not_exists,
-                name,
-                columns,
-                source,
-                engine,
-                foreign_keys,
-                comment,
-            }
-        }
-        StatementPlan::Update {
-            table_name,
-            mut assignments,
-            mut selection,
-        } => {
-            for assignment in &mut assignments {
+            for assignment in assignments {
                 plan_expr(&mut assignment.value);
             }
-
-            if let Some(selection) = selection.as_mut() {
-                plan_expr(selection);
-            }
-
-            StatementPlan::Update {
-                table_name,
-                assignments,
-                selection,
+            if let Some(expr) = selection {
+                plan_expr(expr);
             }
         }
-        StatementPlan::Delete {
-            table_name,
-            mut selection,
-        } => {
-            if let Some(selection) = selection.as_mut() {
-                plan_expr(selection);
-            }
-
-            StatementPlan::Delete {
-                table_name,
-                selection,
-            }
-        }
-        _ => statement,
+        StatementPlanKind::Delete {
+            selection: Some(expr),
+            ..
+        } => plan_expr(expr),
+        _ => {}
     }
+    statement
 }
 
 fn plan_query(query: &mut QueryPlan) {
@@ -261,13 +215,13 @@ fn plan_hash_join(join: &mut HashJoinPlan) {
 
 fn plan_source(source: &mut SourcePlan) {
     match source {
-        SourcePlan::Table(_) | SourcePlan::Dictionary(_) => {}
+        SourcePlan::Table(_) | SourcePlan::Dictionary(_) | SourcePlan::Native(_) => {}
         SourcePlan::Derived(derived) => plan_query(&mut derived.query),
         SourcePlan::Series(series) => plan_expr(&mut series.size),
     }
 }
 
-fn plan_expr(expr: &mut ExprPlan) {
+pub(super) fn plan_expr(expr: &mut ExprPlan) {
     visit_mut_expr(expr, &mut |expr| match expr {
         ExprPlan::Subquery(subquery)
         | ExprPlan::Exists { subquery, .. }
@@ -373,18 +327,19 @@ mod tests {
     use {
         super::{plan, plan_query},
         crate::{
-            ast::{BinaryOperator, Dictionary, Literal},
+            ast::{BinaryOperator, DataType, Dictionary, Literal},
             parse_sql::{parse, parse_query},
             plan::{
                 AggregateExprPlan, AggregateFunctionPlan, AggregationInputPlan, AggregationPlan,
-                AssignmentPlan, CountArgExprPlan, DerivedSourcePlan, DictionarySourcePlan,
-                DistinctInputPlan, DistinctPlan, ExprPlan, FilterInputPlan, FilterPlan,
-                FunctionExprPlan, HashJoinInputPlan, HashJoinPlan, HavingPlan, InnerJoinInputPlan,
-                InnerJoinPlan, JoinConditionInputPlan, JoinConditionPlan, LeftOuterJoinInputPlan,
-                LeftOuterJoinPlan, LimitInputPlan, LimitPlan, NestedLoopJoinInputPlan,
-                NestedLoopJoinPlan, OffsetInputPlan, OffsetPlan, OrderByExprPlan, ProjectInputPlan,
-                ProjectPlan, ProjectionPlan, QueryPlan, SelectItemPlan, SelectOrderByPlan,
-                SeriesSourcePlan, SourcePlan, StatementPlan, TableAccessPlan, TableAliasPlan,
+                AssignmentPlan, CountArgExprPlan, CreateTableColumnsPlan, DerivedSourcePlan,
+                DictionarySourcePlan, DistinctInputPlan, DistinctPlan, ExprPlan, FilterInputPlan,
+                FilterPlan, FunctionPlan, HashJoinInputPlan, HashJoinPlan, HavingPlan,
+                InnerJoinInputPlan, InnerJoinPlan, JoinConditionInputPlan, JoinConditionPlan,
+                LeftOuterJoinInputPlan, LeftOuterJoinPlan, LimitInputPlan, LimitPlan,
+                NativeColumnPlan, NativeSourcePlan, NestedLoopJoinInputPlan, NestedLoopJoinPlan,
+                OffsetInputPlan, OffsetPlan, OrderByExprPlan, ProjectInputPlan, ProjectPlan,
+                ProjectionPlan, QueryPlan, SelectItemPlan, SelectOrderByPlan, SeriesSourcePlan,
+                SourcePlan, StatementPlan, StatementPlanKind, TableAccessPlan, TableAliasPlan,
                 TableSourcePlan, ValuesPlan,
             },
             query_builder::{Build, table},
@@ -494,7 +449,7 @@ mod tests {
                     ),
                 }),
                 projection: ProjectionPlan::SelectItems(vec![SelectItemPlan::Expr {
-                    expr: ExprPlan::Function(Box::new(FunctionExprPlan::Coalesce(vec![
+                    expr: ExprPlan::Function(Box::new(FunctionPlan::Coalesce(vec![
                         count_wildcard_expr(Some(0)),
                         ExprPlan::Literal(Literal::Number(0.into())),
                     ]))),
@@ -507,6 +462,64 @@ mod tests {
             }],
         });
 
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn binds_aggregates_over_native_sources() {
+        let native = SourcePlan::Native(NativeSourcePlan {
+            query: "SELECT qty FROM Item WHERE qty > 10".to_owned(),
+            params: vec![],
+            alias: "Item".to_owned(),
+            columns: vec![NativeColumnPlan {
+                name: "qty".to_owned(),
+                data_type: DataType::Int,
+            }],
+        });
+        let projection = |slot| {
+            ProjectionPlan::SelectItems(vec![SelectItemPlan::Expr {
+                expr: count_wildcard_expr(slot),
+                label: "COUNT(*)".to_owned(),
+            }])
+        };
+
+        let mut actual = QueryPlan::Project(ProjectPlan {
+            input: ProjectInputPlan::Source(native.clone()),
+            projection: projection(None),
+        });
+        plan_query(&mut actual);
+        let expected = QueryPlan::Project(ProjectPlan {
+            input: ProjectInputPlan::Aggregation(AggregationPlan {
+                input: AggregationInputPlan::Source(native.clone()),
+                group_by: vec![],
+                aggregate_slots: vec![count_wildcard(Some(0))],
+            }),
+            projection: projection(Some(0)),
+        });
+        assert_eq!(actual, expected);
+
+        // A residual condition must run before rows enter the aggregate.
+        let filter = FilterPlan {
+            input: FilterInputPlan::Source(native),
+            expr: greater_than(
+                ExprPlan::Identifier("qty".to_owned()),
+                ExprPlan::Literal(Literal::Number(20.into())),
+            ),
+        };
+
+        let mut actual = QueryPlan::Project(ProjectPlan {
+            input: ProjectInputPlan::Filter(filter.clone()),
+            projection: projection(None),
+        });
+        plan_query(&mut actual);
+        let expected = QueryPlan::Project(ProjectPlan {
+            input: ProjectInputPlan::Aggregation(AggregationPlan {
+                input: AggregationInputPlan::Filter(filter),
+                group_by: vec![],
+                aggregate_slots: vec![count_wildcard(Some(0))],
+            }),
+            projection: projection(Some(0)),
+        });
         assert_eq!(actual, expected);
     }
 
@@ -600,32 +613,34 @@ mod tests {
     #[test]
     fn binds_insert_and_create_table_source_queries() {
         let actual = parse_and_plan("INSERT INTO Target SELECT COUNT(*) FROM Source");
-        let expected = StatementPlan::Insert {
+        let expected: StatementPlan = StatementPlanKind::Insert {
             table_name: "Target".to_owned(),
             columns: Vec::new(),
             source: parse_and_plan_query("SELECT COUNT(*) FROM Source"),
-        };
+        }
+        .into();
         assert_eq!(actual, expected);
 
         let actual = parse_and_plan("CREATE TABLE Target AS SELECT COUNT(*) FROM Source");
-        let expected = StatementPlan::CreateTable {
+        let expected: StatementPlan = StatementPlanKind::CreateTable {
             if_not_exists: false,
             name: "Target".to_owned(),
-            columns: None,
+            columns: CreateTableColumnsPlan::Unplanned { columns: None },
             source: Some(Box::new(parse_and_plan_query(
                 "SELECT COUNT(*) FROM Source",
             ))),
             engine: None,
             foreign_keys: Vec::new(),
             comment: None,
-        };
+        }
+        .into();
         assert_eq!(actual, expected);
     }
 
     #[test]
     fn binds_update_and_delete_expr_subqueries() {
         let actual = parse_and_plan("UPDATE Target SET count = (SELECT COUNT(*) FROM Source)");
-        let expected = StatementPlan::Update {
+        let expected: StatementPlan = StatementPlanKind::Update {
             table_name: "Target".to_owned(),
             assignments: vec![AssignmentPlan {
                 id: "count".to_owned(),
@@ -634,12 +649,13 @@ mod tests {
                 ))),
             }],
             selection: None,
-        };
+        }
+        .into();
         assert_eq!(actual, expected);
 
         let actual =
             parse_and_plan("UPDATE Target SET count = 1 WHERE id = (SELECT COUNT(*) FROM Source)");
-        let expected = StatementPlan::Update {
+        let expected: StatementPlan = StatementPlanKind::Update {
             table_name: "Target".to_owned(),
             assignments: vec![AssignmentPlan {
                 id: "count".to_owned(),
@@ -652,11 +668,12 @@ mod tests {
                     "SELECT COUNT(*) FROM Source",
                 )))),
             }),
-        };
+        }
+        .into();
         assert_eq!(actual, expected);
 
         let actual = parse_and_plan("DELETE FROM Target WHERE id = (SELECT COUNT(*) FROM Source)");
-        let expected = StatementPlan::Delete {
+        let expected: StatementPlan = StatementPlanKind::Delete {
             table_name: "Target".to_owned(),
             selection: Some(ExprPlan::BinaryOp {
                 left: Box::new(ExprPlan::Identifier("id".to_owned())),
@@ -665,7 +682,8 @@ mod tests {
                     "SELECT COUNT(*) FROM Source",
                 )))),
             }),
-        };
+        }
+        .into();
         assert_eq!(actual, expected);
     }
 

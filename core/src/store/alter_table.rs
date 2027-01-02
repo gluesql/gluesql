@@ -1,9 +1,6 @@
 use {
-    super::{Store, StoreMut},
-    crate::{
-        ast::ColumnDef, data::Value, executor::evaluate_stateless, plan::plan_scalar_expr,
-        result::Result,
-    },
+    super::{ScanColumns, Store, StoreMut},
+    crate::{ast::ColumnDef, data::Value, result::Result},
     serde::Serialize,
     std::fmt::Debug,
     thiserror::Error,
@@ -16,9 +13,6 @@ pub enum AlterTableError {
 
     #[error("Renaming column not found")]
     RenamingColumnNotFound,
-
-    #[error("Default value is required: {0:#?}")]
-    DefaultValueRequired(ColumnDef),
 
     #[error("Already existing column: {0}")]
     AlreadyExistingColumn(String),
@@ -38,7 +32,9 @@ pub trait AlterTable: Store + StoreMut {
         new_table_name.clone_into(&mut schema.table_name);
         self.insert_schema(&schema)?;
 
-        let rows = self.scan_data(table_name)?.collect::<Result<Vec<_>>>()?;
+        let rows = self
+            .scan_data(table_name, ScanColumns::All)?
+            .collect::<Result<Vec<_>>>()?;
 
         self.insert_data(new_table_name, rows)?;
         self.delete_schema(table_name)
@@ -74,28 +70,23 @@ pub trait AlterTable: Store + StoreMut {
                 .name,
         );
 
-        let rows = self.scan_data(table_name)?.collect::<Result<Vec<_>>>()?;
+        let rows = self
+            .scan_data(table_name, ScanColumns::All)?
+            .collect::<Result<Vec<_>>>()?;
 
         self.insert_schema(&schema)?;
         self.insert_data(table_name, rows)
     }
 
-    fn add_column(&mut self, table_name: &str, column_def: &ColumnDef) -> Result<()> {
+    fn add_column(
+        &mut self,
+        table_name: &str,
+        column_def: &ColumnDef,
+        default_value: Value,
+    ) -> Result<()> {
         let mut schema = self
             .fetch_schema(table_name)?
             .ok_or_else(|| AlterTableError::TableNotFound(table_name.to_owned()))?;
-
-        let default_value = match (column_def.default.as_ref(), column_def.nullable) {
-            (Some(default), _) => {
-                let default = plan_scalar_expr(default.clone());
-
-                evaluate_stateless(None, &default)?.try_into()?
-            }
-            (None, true) => Value::Null,
-            (None, false) => {
-                return Err(AlterTableError::DefaultValueRequired(column_def.clone()).into());
-            }
-        };
 
         let column_defs = schema
             .column_defs
@@ -109,7 +100,7 @@ pub trait AlterTable: Store + StoreMut {
         column_defs.push(column_def.clone());
 
         let rows = self
-            .scan_data(table_name)?
+            .scan_data(table_name, ScanColumns::All)?
             .map(|row| {
                 let (key, mut values) = row?;
                 let default_value = default_value.clone();
@@ -147,7 +138,7 @@ pub trait AlterTable: Store + StoreMut {
         column_defs.retain(|column_def| column_def.name != column_name);
 
         let rows = self
-            .scan_data(table_name)?
+            .scan_data(table_name, ScanColumns::All)?
             .map(|row| {
                 let (key, mut values) = row?;
                 values.remove(i);

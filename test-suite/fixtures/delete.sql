@@ -11,7 +11,26 @@ INSERT INTO Foo VALUES
     (3, 700, TRUE);
 -- @expect: ok
 
+-- @name: delete rejects a non-boolean WHERE without removing rows
+DELETE FROM Foo WHERE 1;
+-- @expect: error Evaluate.BooleanTypeRequired
+-- @json: "1"
+
 SELECT * FROM Foo
+-- @expect:
+-- | id: I64 | score: I64 | flag: Bool |
+-- | ------- | ---------- | ---------- |
+-- | 1       | 100        | true       |
+-- | 2       | 300        | false      |
+-- | 3       | 700        | true       |
+
+-- @name: DELETE preserves rows when NOT IN is FALSE or unknown
+DELETE FROM Foo
+WHERE id NOT IN (1, NULL);
+-- @expect: payload Delete
+-- @json: 0
+
+SELECT * FROM Foo;
 -- @expect:
 -- | id: I64 | score: I64 | flag: Bool |
 -- | ------- | ---------- | ---------- |

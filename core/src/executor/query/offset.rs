@@ -2,7 +2,10 @@ use {
     super::{LabeledRows, distinct, order_by, project, values},
     crate::{
         data::Value,
-        executor::{context::RowContext, evaluate::evaluate_stateless},
+        executor::{
+            context::{RowContext, StatementContext},
+            evaluate::evaluate,
+        },
         plan::{ExprPlan, OffsetInputPlan, OffsetPlan},
         result::Result,
         store::GStore,
@@ -12,16 +15,18 @@ use {
 
 pub(super) fn execute<'a, T>(
     storage: &'a T,
-    plan: &'a OffsetPlan,
+    stmt_context: StatementContext<'a>,
     filter_context: Option<Rc<RowContext<'a>>>,
+    plan: &'a OffsetPlan,
 ) -> Result<LabeledRows<'a>>
 where
     T: GStore,
 {
+    let count_context = filter_context.as_ref().map(Rc::clone);
     let LabeledRows { labels, rows } = match &plan.input {
         OffsetInputPlan::Project(project) => {
             let project::ProjectedRows { labels, rows, .. } =
-                project::execute(storage, project, filter_context)?;
+                project::execute(storage, stmt_context, filter_context, project)?;
             let rows = rows.map(|row| row.map(|(.., row)| row));
 
             Ok(LabeledRows {
@@ -29,14 +34,20 @@ where
                 rows: Box::new(rows),
             })
         }
-        OffsetInputPlan::Values(values_plan) => values::execute(values_plan),
-        OffsetInputPlan::SelectOrderBy(order_by) => {
-            order_by::select::execute(storage, order_by, filter_context)
+        OffsetInputPlan::Values(values_plan) => {
+            values::execute(storage, stmt_context, filter_context.as_ref(), values_plan)
         }
-        OffsetInputPlan::ValuesOrderBy(order_by) => order_by::values::execute(order_by),
-        OffsetInputPlan::Distinct(distinct) => distinct::execute(storage, distinct, filter_context),
+        OffsetInputPlan::SelectOrderBy(order_by) => {
+            order_by::select::execute(storage, stmt_context, filter_context, order_by)
+        }
+        OffsetInputPlan::ValuesOrderBy(order_by) => {
+            order_by::values::execute(storage, stmt_context, filter_context.as_ref(), order_by)
+        }
+        OffsetInputPlan::Distinct(distinct) => {
+            distinct::execute(storage, stmt_context, filter_context, distinct)
+        }
     }?;
-    let count = evaluate_count(&plan.count)?;
+    let count = evaluate_count(storage, stmt_context, count_context.as_ref(), &plan.count)?;
 
     Ok(LabeledRows {
         labels,
@@ -44,8 +55,13 @@ where
     })
 }
 
-fn evaluate_count(expr: &ExprPlan) -> Result<usize> {
-    let evaluated = evaluate_stateless(None, expr)?;
+fn evaluate_count<T: GStore>(
+    storage: &T,
+    stmt_context: StatementContext<'_>,
+    context: Option<&Rc<RowContext<'_>>>,
+    expr: &ExprPlan,
+) -> Result<usize> {
+    let evaluated = evaluate(storage, stmt_context, context, None, expr)?;
     let size: usize = Value::try_from(evaluated)?.try_into()?;
 
     Ok(size)

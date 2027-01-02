@@ -1,14 +1,18 @@
 use {
-    super::{context::RowContext, evaluate::evaluate},
+    super::{
+        context::{RowContext, StatementContext},
+        evaluate::evaluate,
+        unique::create_unique_constraints,
+    },
     crate::{
-        ast::{ColumnDef, ColumnUniqueOption, ForeignKey},
+        ast::{ColumnUniqueOption, ForeignKey},
         data::{Key, Row, Value},
-        plan::AssignmentPlan,
+        plan::{AssignmentPlan, ColumnDefPlan},
         result::Result,
-        store::GStore,
+        store::{GStore, ScanColumns},
     },
     serde::Serialize,
-    std::{borrow::Cow, fmt::Debug, rc::Rc},
+    std::{borrow::Cow, collections::HashMap, fmt::Debug, rc::Rc},
     thiserror::Error,
 };
 
@@ -38,17 +42,19 @@ pub enum UpdateError {
 
 pub struct Update<'a, T: GStore> {
     storage: &'a T,
+    stmt_context: StatementContext<'a>,
     table_name: &'a str,
     fields: &'a [AssignmentPlan],
-    column_defs: Option<&'a [ColumnDef]>,
+    column_defs: Option<&'a [ColumnDefPlan]>,
 }
 
 impl<'a, T: GStore> Update<'a, T> {
     pub fn new(
         storage: &'a T,
+        stmt_context: StatementContext<'a>,
         table_name: &'a str,
         fields: &'a [AssignmentPlan],
-        column_defs: Option<&'a [ColumnDef]>,
+        column_defs: Option<&'a [ColumnDefPlan]>,
     ) -> Result<Self> {
         if let Some(column_defs) = column_defs {
             for assignment in fields {
@@ -56,9 +62,13 @@ impl<'a, T: GStore> Update<'a, T> {
 
                 if column_defs.iter().all(|col_def| &col_def.name != id) {
                     return Err(UpdateError::ColumnNotFound(id.to_owned()).into());
-                } else if column_defs.iter().any(|ColumnDef { name, unique, .. }| {
-                    name == id && matches!(unique, Some(ColumnUniqueOption { is_primary: true }))
-                }) {
+                } else if column_defs
+                    .iter()
+                    .any(|ColumnDefPlan { name, unique, .. }| {
+                        name == id
+                            && matches!(unique, Some(ColumnUniqueOption { is_primary: true }))
+                    })
+                {
                     return Err(UpdateError::UpdateOnPrimaryKeyNotSupported(id.to_owned()).into());
                 }
             }
@@ -66,6 +76,7 @@ impl<'a, T: GStore> Update<'a, T> {
 
         Ok(Self {
             storage,
+            stmt_context,
             table_name,
             fields,
             column_defs,
@@ -82,10 +93,16 @@ impl<'a, T: GStore> Update<'a, T> {
                 id,
                 value: value_expr,
             } = assignment;
-            let evaluated = evaluate(self.storage, context.as_ref(), None, value_expr)?;
+            let evaluated = evaluate(
+                self.storage,
+                self.stmt_context,
+                context.as_ref(),
+                None,
+                value_expr,
+            )?;
             let value = match self.column_defs {
                 Some(column_defs) => {
-                    let ColumnDef {
+                    let ColumnDefPlan {
                         data_type,
                         nullable,
                         ..
@@ -158,5 +175,45 @@ impl<'a, T: GStore> Update<'a, T> {
         };
 
         Ok(Row { columns, values })
+    }
+
+    pub(super) fn validate_unique(&self, rows: &[(Key, Row)]) -> Result<()> {
+        let Some(column_defs) = self.column_defs else {
+            return Ok(());
+        };
+
+        let unique_columns = column_defs
+            .iter()
+            .enumerate()
+            .filter(|(_, column)| {
+                column.unique.is_some() && self.fields.iter().any(|field| field.id == column.name)
+            })
+            .map(|(index, column)| (index, column.name.clone()))
+            .collect();
+
+        let values = rows.iter().map(|(_, row)| row.values.as_slice());
+        let constraints = create_unique_constraints(unique_columns, &values)?;
+        if constraints.is_empty() {
+            return Ok(());
+        }
+
+        let updated_rows: HashMap<_, _> = rows.iter().map(|(key, row)| (key, row)).collect();
+        for stored in self.storage.scan_data(self.table_name, ScanColumns::All)? {
+            let (row_key, stored_values) = stored?;
+            let updated_row = updated_rows.get(&row_key);
+
+            for constraint in &constraints {
+                let stored_value = constraint.key_from_row(&stored_values)?;
+                if let Some(row) = updated_row
+                    && constraint.key_from_row(&row.values)? == stored_value
+                {
+                    continue;
+                }
+
+                constraint.check_duplicate(&stored_value)?;
+            }
+        }
+
+        Ok(())
     }
 }

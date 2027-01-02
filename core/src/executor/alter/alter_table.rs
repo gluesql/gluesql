@@ -1,9 +1,10 @@
 use {
-    super::{AlterError, Referencing, validate},
+    super::{AlterError, Referencing, validate_column_def},
     crate::{
         ast::{Expr, Function},
-        data::{Schema, SchemaIndex},
-        plan::AlterTableOperationPlan,
+        data::{SchemaIndex, Value},
+        executor::{context::StatementContext, evaluate_stateless, fetch::fetch_referencings},
+        plan::{AlterTableOperationPlan, SchemaPlan},
         result::Result,
         store::{GStore, GStoreMut},
     },
@@ -11,6 +12,7 @@ use {
 
 pub fn alter_table<T: GStore + GStoreMut>(
     storage: &mut T,
+    stmt_context: StatementContext<'_>,
     table_name: &str,
     operation: &AlterTableOperationPlan,
 ) -> Result<()> {
@@ -20,11 +22,12 @@ pub fn alter_table<T: GStore + GStoreMut>(
     }
     | AlterTableOperationPlan::DropColumn { column_name, .. } = operation
     {
-        if let Some(schema) = storage.fetch_schema(table_name)? {
+        if let Some(schema) = stmt_context.schema_map.get(table_name) {
             let referencing_foreign_key = schema
                 .foreign_keys
-                .into_iter()
-                .find(|foreign_key| column_name == &foreign_key.referencing_column_name);
+                .iter()
+                .find(|foreign_key| column_name == &foreign_key.referencing_column_name)
+                .cloned();
 
             if let Some(foreign_key) = referencing_foreign_key {
                 return Err(AlterError::CannotAlterReferencingColumn {
@@ -37,7 +40,7 @@ pub fn alter_table<T: GStore + GStoreMut>(
             }
         }
 
-        let referencings = storage.fetch_referencings(table_name)?;
+        let referencings = fetch_referencings(stmt_context.schema_map, table_name);
         let referencing = referencings
             .into_iter()
             .find(|Referencing { foreign_key, .. }| {
@@ -58,15 +61,24 @@ pub fn alter_table<T: GStore + GStoreMut>(
             new_column_name,
         } => storage.rename_column(table_name, old_column_name, new_column_name),
         AlterTableOperationPlan::AddColumn { column_def } => {
-            validate(column_def)?;
+            validate_column_def(column_def)?;
 
-            storage.add_column(table_name, column_def)
+            let default_value = match (&column_def.default, column_def.nullable) {
+                (Some(default), _) => evaluate_stateless(None, default.planned())?
+                    .try_into_value(&column_def.data_type, column_def.nullable)?,
+                (None, true) => Value::Null,
+                (None, false) => {
+                    return Err(AlterError::DefaultValueRequired(column_def.to_column_def()).into());
+                }
+            };
+
+            storage.add_column(table_name, &column_def.to_column_def(), default_value)
         }
         AlterTableOperationPlan::DropColumn {
             column_name,
             if_exists,
         } => {
-            let Some(Schema { indexes, .. }) = storage.fetch_schema(table_name)? else {
+            let Some(SchemaPlan { indexes, .. }) = stmt_context.schema_map.get(table_name) else {
                 return Err(AlterError::TableNotFound(table_name.to_owned()).into());
             };
 

@@ -1,12 +1,17 @@
 mod derived;
 mod dictionary;
+mod native;
 mod series;
 mod table;
 
 use {
     super::{SelectedRows, SelectedSources, SourceColumns},
     crate::{
-        data::Row, executor::context::RowContext, plan::SourcePlan, result::Result, store::GStore,
+        data::Row,
+        executor::context::{RowContext, StatementContext},
+        plan::SourcePlan,
+        result::Result,
+        store::GStore,
     },
     std::{borrow::Cow, rc::Rc},
 };
@@ -23,13 +28,15 @@ pub(super) struct SourceRows<'a> {
 
 pub(super) fn execute<'a, T: GStore>(
     storage: &'a T,
+    stmt_context: StatementContext<'a>,
     source: &'a SourcePlan,
 ) -> Result<PreparedSource<'a>> {
     match source {
-        SourcePlan::Table(table) => table::execute(storage, table),
-        SourcePlan::Derived(derived) => derived::execute(storage, derived),
-        SourcePlan::Series(series) => Ok(series::execute(series)),
-        SourcePlan::Dictionary(dictionary) => Ok(dictionary::execute(storage, dictionary)),
+        SourcePlan::Native(native) => Ok(native::execute(storage, native)),
+        SourcePlan::Table(table) => table::execute(storage, stmt_context, table),
+        SourcePlan::Derived(derived) => derived::execute(storage, stmt_context, derived),
+        SourcePlan::Series(series) => Ok(series::execute(storage, stmt_context, series)),
+        SourcePlan::Dictionary(dictionary) => dictionary::execute(storage, dictionary),
     }
 }
 

@@ -5,6 +5,7 @@ site_description = "GlueSQL is quite sticky. It sticks to anything."
 docs_dir = "docs"
 site_dir = "build"
 use_directory_urls = true
+extra_css = ["assets/stylesheets/extra.css"]
 nav = [
   "index.md",
   {"Getting Started" = [
@@ -53,6 +54,7 @@ nav = [
       "sql-syntax/data-types/interval.md",
       "sql-syntax/data-types/list.md",
       "sql-syntax/data-types/map.md",
+      "sql-syntax/data-types/point.md",
       "sql-syntax/data-types/bytea.md",
       "sql-syntax/data-types/inet.md",
       "sql-syntax/data-types/uuid.md",
@@ -64,6 +66,7 @@ nav = [
         "sql-syntax/functions/text/concat.md",
         "sql-syntax/functions/text/concat-ws.md",
         "sql-syntax/functions/text/find-idx.md",
+        "sql-syntax/functions/text/hex.md",
         "sql-syntax/functions/text/initcap.md",
         "sql-syntax/functions/text/left.md",
         "sql-syntax/functions/text/lower.md",
@@ -72,6 +75,7 @@ nav = [
         "sql-syntax/functions/text/md5.md",
         "sql-syntax/functions/text/position.md",
         "sql-syntax/functions/text/repeat.md",
+        "sql-syntax/functions/text/replace.md",
         "sql-syntax/functions/text/reverse.md",
         "sql-syntax/functions/text/right.md",
         "sql-syntax/functions/text/rpad.md",
@@ -147,6 +151,7 @@ nav = [
         "sql-syntax/functions/others/generate-uuid.md",
         "sql-syntax/functions/others/greatest.md",
         "sql-syntax/functions/others/ifnull.md",
+        "sql-syntax/functions/others/nullif.md",
       ]},
     ]},
   ]},
@@ -229,7 +234,8 @@ nav = [
       "storages/supported-storages/redb-storage.md",
       "storages/supported-storages/redis-storage.md",
       "storages/supported-storages/shared-memory-storage.md",
-      "storages/supported-storages/sled-storage.md",
+      "storages/supported-storages/slatedb-storage.md",
+      "storages/supported-storages/sqlite-storage.md",
     ]},
     {"Developing Custom Storages" = [
       "storages/developing-custom-storages/intro.md",
@@ -243,8 +249,17 @@ nav = [
         "storages/developing-custom-storages/store-traits/index-trait.md",
         "storages/developing-custom-storages/store-traits/index-mut.md",
         "storages/developing-custom-storages/store-traits/metadata.md",
+        "storages/developing-custom-storages/store-traits/native-query.md",
       ]},
       "storages/developing-custom-storages/using-test-suite.md",
+    ]},
+  ]},
+  {"Development" = [
+    {"Review Policy" = [
+      {"Overview" = "development/review-policy.md"},
+      "development/review-policy/errors.md",
+      "development/review-policy/testing.md",
+      "development/review-policy/code-structure.md",
     ]},
   ]},
   {"Archive" = [
@@ -259,6 +274,7 @@ nav = [
       "releases/release-v0.14.md",
       "releases/release-v0.15.md",
       "releases/release-v0.20.md",
+      "releases/release-v0.21.md",
     ]},
   ]},
 ]
@@ -268,6 +284,7 @@ homepage = "https://gluesql.org/docs"
 
 [project.theme]
 custom_dir = "overrides"
+logo = "assets/gluesql.jpg"
 favicon = "assets/favicon.ico"
 features = [
   "navigation.path",
