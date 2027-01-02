@@ -295,4 +295,14 @@ mod tests {
             .into(),
         );
     }
+
+    #[test]
+    fn parse_rejects_interval_without_leading_field() {
+        let error = Interval::parse("'3 MONTHS 2 DAYS'").unwrap_err();
+
+        assert_eq!(
+            error,
+            IntervalError::MissingLeadingField("3 MONTHS 2 DAYS".to_owned()).into(),
+        );
+    }
 }

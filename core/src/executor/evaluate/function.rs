@@ -791,8 +791,11 @@ pub fn last_day<'a>(name: &str, expr: Evaluated<'_>) -> ControlFlow<Evaluated<'a
         }
     };
 
+    // Adding a month to the 31st can move the day back, so start from the first day.
+    let first_day = date - Duration::days(i64::from(date.day0()));
+
     Continue(Evaluated::Value(Cow::Owned(Value::Date(
-        date + Months::new(1) - Duration::days(i64::from(date.day())),
+        first_day + Months::new(1) - Duration::days(1),
     ))))
 }
 
