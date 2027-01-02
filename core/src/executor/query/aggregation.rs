@@ -10,7 +10,7 @@ use {
     crate::{
         data::Value,
         executor::{
-            context::{AggregateContext, RowContext},
+            context::{AggregateContext, RowContext, StatementContext},
             evaluate::evaluate,
         },
         plan::{AggregationInputPlan, AggregationPlan},
@@ -27,8 +27,9 @@ pub(super) struct AggregatedRows<'a> {
 
 pub(super) fn execute<'a, T>(
     storage: &'a T,
-    plan: &'a AggregationPlan,
+    stmt_context: StatementContext<'a>,
     filter_context: Option<&Rc<RowContext<'a>>>,
+    plan: &'a AggregationPlan,
 ) -> Result<AggregatedRows<'a>>
 where
     T: GStore,
@@ -39,16 +40,25 @@ where
         aggregate_slots,
     } = plan;
     let SelectedRows { sources, rows } = match input {
-        AggregationInputPlan::Source(source) => source::execute(storage, source)?
-            .rows(None)?
+        AggregationInputPlan::Source(source) => source::execute(storage, stmt_context, source)?
+            .rows(filter_context.map(Rc::clone))?
             .into_selected(None),
-        AggregationInputPlan::InnerJoin(join) => inner::execute(storage, join, filter_context)?,
-        AggregationInputPlan::LeftOuterJoin(join) => {
-            left_outer::execute(storage, join, filter_context)?
+        AggregationInputPlan::InnerJoin(join) => {
+            inner::execute(storage, stmt_context, filter_context, join)?
         }
-        AggregationInputPlan::Filter(filter) => filter::execute(storage, filter, filter_context)?,
+        AggregationInputPlan::LeftOuterJoin(join) => {
+            left_outer::execute(storage, stmt_context, filter_context, join)?
+        }
+        AggregationInputPlan::Filter(filter) => {
+            filter::execute(storage, stmt_context, filter_context, filter)?
+        }
     };
-    let mut state = State::new(storage, aggregate_slots.len(), group_by.is_empty());
+    let mut state = State::new(
+        storage,
+        stmt_context,
+        aggregate_slots.len(),
+        group_by.is_empty(),
+    );
 
     for context in rows {
         let context = context?;
@@ -61,7 +71,9 @@ where
         };
         let group = group_by
             .iter()
-            .map(|expr| evaluate(storage, Some(&row_filter_context), None, expr)?.try_into())
+            .map(|expr| {
+                evaluate(storage, stmt_context, Some(&row_filter_context), None, expr)?.try_into()
+            })
             .collect::<Result<Vec<Value>>>()?;
         let group_index = state.apply(group, Rc::clone(&context));
 

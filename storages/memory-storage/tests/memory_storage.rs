@@ -41,13 +41,13 @@ macro_rules! test {
 fn memory_storage_index() {
     use gluesql_core::{
         prelude::{Error, Glue},
-        store::{Index, Store},
+        store::{Index, ScanColumns, Store},
     };
 
     let storage = MemoryStorage::default();
 
     assert_eq!(
-        Store::scan_data(&storage, "Idx")
+        Store::scan_data(&storage, "Idx", ScanColumns::All)
             .unwrap()
             .collect::<gluesql_core::prelude::Result<Vec<_>>>()
             .as_ref()
@@ -72,6 +72,10 @@ fn memory_storage_index() {
         Err(Error::StorageMsg("[MemoryStorage] index is not supported".to_owned()))
     );
     test!(
+        glue "CREATE INDEX idx_constant ON Idx (100);",
+        Err(Error::StorageMsg("[MemoryStorage] index is not supported".to_owned()))
+    );
+    test!(
         glue "DROP INDEX Idx.idx_id;",
         Err(Error::StorageMsg("[MemoryStorage] index is not supported".to_owned()))
     );
@@ -88,6 +92,27 @@ fn memory_storage_transaction() {
     test!(glue "BEGIN", Err(Error::StorageMsg("[MemoryStorage] transaction is not supported".to_owned())));
     test!(glue "COMMIT", Ok(vec![Payload::Commit]));
     test!(glue "ROLLBACK", Ok(vec![Payload::Rollback]));
+}
+
+#[test]
+fn memory_storage_native_query() {
+    use gluesql_core::{
+        prelude::Error,
+        query_builder::{Build, native_query},
+    };
+
+    let mut glue = Glue::new(MemoryStorage::default());
+    let statement = native_query("SELECT 1")
+        .columns([("n", "INT")])
+        .alias_as("native")
+        .select()
+        .build()
+        .unwrap();
+    let actual = glue.execute_stmt(statement);
+    let expected = Err(Error::StorageMsg(
+        "[Storage] NativeQuery::query_native is not supported".to_owned(),
+    ));
+    assert_eq!(actual, expected);
 }
 
 #[test]

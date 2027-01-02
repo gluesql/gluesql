@@ -3,6 +3,7 @@ name = "gluesql"
 default-run = "gluesql"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 description.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -15,13 +16,14 @@ all-features = true
 
 [dependencies]
 gluesql-core.workspace = true
-gluesql-macros = { path = "../../macros", version = "0.20.0" }
+gluesql-macros = { path = "../../macros", version = "0.21.0" }
 cli = { workspace = true, optional = true }
 test-suite = { workspace = true, optional = true }
 gluesql_memory_storage = { workspace = true, optional = true }
 gluesql-shared-memory-storage = { workspace = true, optional = true }
-gluesql_sled_storage = { workspace = true, optional = true }
 gluesql-redb-storage = { workspace = true, optional = true }
+gluesql-sqlite-storage = { workspace = true, optional = true }
+gluesql-slatedb-storage = { workspace = true, optional = true }
 gluesql-json-storage = { workspace = true, optional = true }
 gluesql-csv-storage = { workspace = true, optional = true }
 gluesql-composite-storage = { workspace = true, optional = true }
@@ -38,8 +40,9 @@ default = [
   "test-suite",
   "gluesql_memory_storage",
   "gluesql-shared-memory-storage",
-  "gluesql_sled_storage",
   "gluesql-redb-storage",
+  "gluesql-sqlite-storage",
+  "gluesql-slatedb-storage",
   "gluesql-json-storage",
   "gluesql-parquet-storage",
   "gluesql-csv-storage",

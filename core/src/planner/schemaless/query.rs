@@ -1,22 +1,19 @@
 use {
-    super::super::expr::visit_mut_expr,
+    super::super::visit_mut::visit_mut_expr,
     crate::{
         ast::Literal,
-        data::{SCHEMALESS_DOC_COLUMN, Schema},
+        data::SCHEMALESS_DOC_COLUMN,
         plan::{
             AggregationInputPlan, DistinctInputPlan, DistinctPlan, ExprPlan, FilterInputPlan,
             FilterPlan, HashJoinInputPlan, HashJoinPlan, InnerJoinInputPlan, InnerJoinPlan,
             JoinConditionInputPlan, JoinConditionPlan, LeftOuterJoinInputPlan, LeftOuterJoinPlan,
             LimitInputPlan, LimitPlan, NestedLoopJoinInputPlan, NestedLoopJoinPlan,
             OffsetInputPlan, OffsetPlan, ProjectInputPlan, ProjectPlan, ProjectionPlan, QueryPlan,
-            SelectItemPlan, SelectOrderByPlan, SourcePlan, ValuesOrderByPlan,
+            SchemaMap, SelectItemPlan, SelectOrderByPlan, SourcePlan, ValuesOrderByPlan,
+            ValuesPlan,
         },
     },
-    std::{
-        collections::{HashMap, HashSet},
-        hash::BuildHasher,
-        mem,
-    },
+    std::{collections::HashSet, mem},
 };
 
 struct QueryRewriteState {
@@ -24,15 +21,14 @@ struct QueryRewriteState {
     schemaless_aliases: HashSet<String>,
 }
 
-pub(super) fn transform_query<S: BuildHasher>(
-    schema_map: &HashMap<String, Schema, S>,
-    query: &mut QueryPlan,
-) {
+pub(super) fn transform_query(schema_map: &SchemaMap, query: &mut QueryPlan) {
     match query {
         QueryPlan::Project(project) => {
             transform_project(schema_map, project);
         }
-        QueryPlan::Values(_) => {}
+        QueryPlan::Values(values) => {
+            transform_values(schema_map, values);
+        }
         QueryPlan::SelectOrderBy(order_by) => {
             transform_select_order_by(schema_map, order_by);
         }
@@ -48,7 +44,7 @@ pub(super) fn transform_query<S: BuildHasher>(
         QueryPlan::Limit(LimitPlan { input, count }) => {
             let state = match input {
                 LimitInputPlan::Project(project) => transform_project(schema_map, project),
-                LimitInputPlan::Values(_) => empty_rewrite_state(),
+                LimitInputPlan::Values(values) => transform_values(schema_map, values),
                 LimitInputPlan::SelectOrderBy(order_by) => {
                     transform_select_order_by(schema_map, order_by)
                 }
@@ -63,13 +59,13 @@ pub(super) fn transform_query<S: BuildHasher>(
     }
 }
 
-fn transform_offset<S: BuildHasher>(
-    schema_map: &HashMap<String, Schema, S>,
+fn transform_offset(
+    schema_map: &SchemaMap,
     OffsetPlan { input, count }: &mut OffsetPlan,
 ) -> QueryRewriteState {
     let state = match input {
         OffsetInputPlan::Project(project) => transform_project(schema_map, project),
-        OffsetInputPlan::Values(_) => empty_rewrite_state(),
+        OffsetInputPlan::Values(values) => transform_values(schema_map, values),
         OffsetInputPlan::SelectOrderBy(order_by) => transform_select_order_by(schema_map, order_by),
         OffsetInputPlan::ValuesOrderBy(order_by) => transform_values_order_by(schema_map, order_by),
         OffsetInputPlan::Distinct(distinct) => transform_distinct(schema_map, distinct),
@@ -79,8 +75,8 @@ fn transform_offset<S: BuildHasher>(
     state
 }
 
-fn transform_distinct<S: BuildHasher>(
-    schema_map: &HashMap<String, Schema, S>,
+fn transform_distinct(
+    schema_map: &SchemaMap,
     DistinctPlan { input }: &mut DistinctPlan,
 ) -> QueryRewriteState {
     match input {
@@ -91,8 +87,8 @@ fn transform_distinct<S: BuildHasher>(
     }
 }
 
-fn transform_select_order_by<S: BuildHasher>(
-    schema_map: &HashMap<String, Schema, S>,
+fn transform_select_order_by(
+    schema_map: &SchemaMap,
     SelectOrderByPlan { input, exprs }: &mut SelectOrderByPlan,
 ) -> QueryRewriteState {
     let state = transform_project(schema_map, input);
@@ -103,13 +99,25 @@ fn transform_select_order_by<S: BuildHasher>(
     state
 }
 
-fn transform_values_order_by<S: BuildHasher>(
-    schema_map: &HashMap<String, Schema, S>,
-    ValuesOrderByPlan { exprs, .. }: &mut ValuesOrderByPlan,
+fn transform_values_order_by(
+    schema_map: &SchemaMap,
+    ValuesOrderByPlan { input, exprs }: &mut ValuesOrderByPlan,
 ) -> QueryRewriteState {
-    let state = empty_rewrite_state();
+    let state = transform_values(schema_map, input);
     for order_by in exprs {
         transform_query_expr(schema_map, &mut order_by.expr, &state);
+    }
+
+    state
+}
+
+fn transform_values(
+    schema_map: &SchemaMap,
+    ValuesPlan(rows): &mut ValuesPlan,
+) -> QueryRewriteState {
+    let state = empty_rewrite_state();
+    for expr in rows.iter_mut().flatten() {
+        transform_query_expr(schema_map, expr, &state);
     }
 
     state
@@ -122,10 +130,7 @@ fn empty_rewrite_state() -> QueryRewriteState {
     }
 }
 
-fn transform_project<S: BuildHasher>(
-    schema_map: &HashMap<String, Schema, S>,
-    project: &mut ProjectPlan,
-) -> QueryRewriteState {
+fn transform_project(schema_map: &SchemaMap, project: &mut ProjectPlan) -> QueryRewriteState {
     let ProjectPlan { input, projection } = project;
     let state = match input {
         ProjectInputPlan::Source(relation) => transform_source(schema_map, relation),
@@ -154,8 +159,8 @@ fn transform_project<S: BuildHasher>(
     state
 }
 
-fn transform_filter<S: BuildHasher>(
-    schema_map: &HashMap<String, Schema, S>,
+fn transform_filter(
+    schema_map: &SchemaMap,
     FilterPlan { input, expr }: &mut FilterPlan,
 ) -> QueryRewriteState {
     let state = match input {
@@ -168,8 +173,8 @@ fn transform_filter<S: BuildHasher>(
     state
 }
 
-fn transform_aggregation_input<S: BuildHasher>(
-    schema_map: &HashMap<String, Schema, S>,
+fn transform_aggregation_input(
+    schema_map: &SchemaMap,
     input: &mut AggregationInputPlan,
 ) -> QueryRewriteState {
     match input {
@@ -180,10 +185,7 @@ fn transform_aggregation_input<S: BuildHasher>(
     }
 }
 
-fn transform_source<S: BuildHasher>(
-    schema_map: &HashMap<String, Schema, S>,
-    relation: &mut SourcePlan,
-) -> QueryRewriteState {
+fn transform_source(schema_map: &SchemaMap, relation: &mut SourcePlan) -> QueryRewriteState {
     let rewrite_unqualified_identifiers = matches!(
         relation,
         SourcePlan::Table(table) if is_schemaless_table(schema_map, &table.name)
@@ -199,10 +201,7 @@ fn transform_source<S: BuildHasher>(
     state
 }
 
-fn transform_inner_join<S: BuildHasher>(
-    schema_map: &HashMap<String, Schema, S>,
-    join: &mut InnerJoinPlan,
-) -> QueryRewriteState {
+fn transform_inner_join(schema_map: &SchemaMap, join: &mut InnerJoinPlan) -> QueryRewriteState {
     let base_source = join.base_source();
     let rewrite_unqualified_identifiers = matches!(
         base_source,
@@ -222,8 +221,8 @@ fn transform_inner_join<S: BuildHasher>(
     state
 }
 
-fn transform_left_outer_join<S: BuildHasher>(
-    schema_map: &HashMap<String, Schema, S>,
+fn transform_left_outer_join(
+    schema_map: &SchemaMap,
     join: &mut LeftOuterJoinPlan,
 ) -> QueryRewriteState {
     let base_source = join.base_source();
@@ -246,7 +245,7 @@ fn transform_left_outer_join<S: BuildHasher>(
 }
 
 fn collect_schemaless_alias(
-    schema_map: &HashMap<String, Schema, impl BuildHasher>,
+    schema_map: &SchemaMap,
     relation: &SourcePlan,
     aliases: &mut HashSet<String>,
 ) {
@@ -260,11 +259,7 @@ fn collect_schemaless_alias(
     }
 }
 
-fn rewrite_inner_join(
-    schema_map: &HashMap<String, Schema, impl BuildHasher>,
-    join: &mut InnerJoinPlan,
-    state: &QueryRewriteState,
-) {
+fn rewrite_inner_join(schema_map: &SchemaMap, join: &mut InnerJoinPlan, state: &QueryRewriteState) {
     match &mut join.input {
         InnerJoinInputPlan::NestedLoop(join) => rewrite_nested_loop(schema_map, join, state),
         InnerJoinInputPlan::Hash(join) => rewrite_hash(schema_map, join, state),
@@ -275,7 +270,7 @@ fn rewrite_inner_join(
 }
 
 fn rewrite_left_outer_join(
-    schema_map: &HashMap<String, Schema, impl BuildHasher>,
+    schema_map: &SchemaMap,
     join: &mut LeftOuterJoinPlan,
     state: &QueryRewriteState,
 ) {
@@ -289,7 +284,7 @@ fn rewrite_left_outer_join(
 }
 
 fn rewrite_condition(
-    schema_map: &HashMap<String, Schema, impl BuildHasher>,
+    schema_map: &SchemaMap,
     condition: &mut JoinConditionPlan,
     state: &QueryRewriteState,
 ) {
@@ -301,7 +296,7 @@ fn rewrite_condition(
 }
 
 fn rewrite_nested_loop(
-    schema_map: &HashMap<String, Schema, impl BuildHasher>,
+    schema_map: &SchemaMap,
     join: &mut NestedLoopJoinPlan,
     state: &QueryRewriteState,
 ) {
@@ -315,11 +310,7 @@ fn rewrite_nested_loop(
     rewrite_source(schema_map, &mut join.right);
 }
 
-fn rewrite_hash(
-    schema_map: &HashMap<String, Schema, impl BuildHasher>,
-    join: &mut HashJoinPlan,
-    state: &QueryRewriteState,
-) {
+fn rewrite_hash(schema_map: &SchemaMap, join: &mut HashJoinPlan, state: &QueryRewriteState) {
     match &mut join.input {
         HashJoinInputPlan::Source(source) => rewrite_source(schema_map, source),
         HashJoinInputPlan::InnerJoin(join) => rewrite_inner_join(schema_map, join, state),
@@ -335,17 +326,18 @@ fn rewrite_hash(
     }
 }
 
-fn rewrite_source(
-    schema_map: &HashMap<String, Schema, impl BuildHasher>,
-    relation: &mut SourcePlan,
-) {
-    if let SourcePlan::Derived(derived) = relation {
-        transform_query(schema_map, &mut derived.query);
+fn rewrite_source(schema_map: &SchemaMap, relation: &mut SourcePlan) {
+    match relation {
+        SourcePlan::Derived(derived) => transform_query(schema_map, &mut derived.query),
+        SourcePlan::Series(series) => {
+            transform_query_expr(schema_map, &mut series.size, &empty_rewrite_state());
+        }
+        SourcePlan::Table(_) | SourcePlan::Dictionary(_) | SourcePlan::Native(_) => {}
     }
 }
 
 fn rewrite_projection(
-    schema_map: &HashMap<String, Schema, impl BuildHasher>,
+    schema_map: &SchemaMap,
     projection: &mut ProjectionPlan,
     base_source: &SourcePlan,
     has_join: bool,
@@ -397,30 +389,24 @@ fn project_source(input: &ProjectInputPlan) -> (&SourcePlan, bool) {
     (input.base_source(), !input.joined_sources().is_empty())
 }
 
-fn transform_query_expr(
-    schema_map: &HashMap<String, Schema, impl BuildHasher>,
-    expr: &mut ExprPlan,
-    state: &QueryRewriteState,
-) {
+fn transform_query_expr(schema_map: &SchemaMap, expr: &mut ExprPlan, state: &QueryRewriteState) {
     visit_mut_expr(expr, &mut |e| match e {
-        ExprPlan::Identifier(ident) => {
-            if state.rewrite_unqualified_identifiers {
-                *e = ExprPlan::ArrayIndex {
-                    obj: Box::new(ExprPlan::Identifier(SCHEMALESS_DOC_COLUMN.to_owned())),
-                    indexes: vec![ExprPlan::Literal(Literal::QuotedString(ident.to_owned()))],
-                };
-            }
+        ExprPlan::Identifier(ident) if state.rewrite_unqualified_identifiers => {
+            *e = ExprPlan::ArrayIndex {
+                obj: Box::new(ExprPlan::Identifier(SCHEMALESS_DOC_COLUMN.to_owned())),
+                indexes: vec![ExprPlan::Literal(Literal::QuotedString(ident.to_owned()))],
+            };
         }
-        ExprPlan::CompoundIdentifier { alias, ident } => {
-            if state.schemaless_aliases.contains(alias) {
-                *e = ExprPlan::ArrayIndex {
-                    obj: Box::new(ExprPlan::CompoundIdentifier {
-                        alias: alias.to_owned(),
-                        ident: SCHEMALESS_DOC_COLUMN.to_owned(),
-                    }),
-                    indexes: vec![ExprPlan::Literal(Literal::QuotedString(ident.to_owned()))],
-                };
-            }
+        ExprPlan::CompoundIdentifier { alias, ident }
+            if state.schemaless_aliases.contains(alias) =>
+        {
+            *e = ExprPlan::ArrayIndex {
+                obj: Box::new(ExprPlan::CompoundIdentifier {
+                    alias: alias.to_owned(),
+                    ident: SCHEMALESS_DOC_COLUMN.to_owned(),
+                }),
+                indexes: vec![ExprPlan::Literal(Literal::QuotedString(ident.to_owned()))],
+            };
         }
         ExprPlan::Subquery(subquery)
         | ExprPlan::Exists { subquery, .. }
@@ -461,11 +447,149 @@ fn transform_wildcard_projection(
     }
 }
 
-fn is_schemaless_table(
-    schema_map: &HashMap<String, Schema, impl BuildHasher>,
-    table_name: &str,
-) -> bool {
+fn is_schemaless_table(schema_map: &SchemaMap, table_name: &str) -> bool {
     schema_map
         .get(table_name)
         .is_some_and(|schema| schema.column_defs.is_none())
+}
+
+#[cfg(test)]
+mod tests {
+    use {
+        super::transform_query,
+        crate::{
+            mock::run,
+            parse_sql::parse_query,
+            plan::{QueryPlan, SchemaMap},
+            store::Store,
+            translate::{NO_PARAMS, translate_query},
+        },
+        pretty_assertions::assert_eq,
+    };
+
+    fn query(sql: &str) -> QueryPlan {
+        translate_query(&parse_query(sql).expect(sql), NO_PARAMS)
+            .expect(sql)
+            .into()
+    }
+
+    #[test]
+    fn values() {
+        let storage = run("CREATE TABLE Doc");
+        let schema = storage.fetch_schema("Doc").unwrap().unwrap();
+        let schema_map = SchemaMap::from([("Doc".to_owned(), schema.into())]);
+        let test = |actual: &str, expected: &str, name: &str| {
+            let mut result = query(actual);
+            transform_query(&schema_map, &mut result);
+            let expected_plan = query(expected);
+
+            assert_eq!(
+                result, expected_plan,
+                "\n[{name}]\nactual: {actual}\nexpected: {expected}"
+            );
+        };
+
+        let actual = "
+            VALUES
+                ((SELECT x FROM Doc), outer_value),
+                ((SELECT d.x FROM Doc d), 2)
+        ";
+        let expected = "
+            VALUES
+                ((SELECT _doc['x'] AS x FROM Doc), outer_value),
+                ((SELECT d._doc['x'] AS x FROM Doc d), 2)
+        ";
+        test(actual, expected, "multiple rows");
+
+        let actual = "
+            VALUES
+                ((SELECT x FROM Doc), outer_value),
+                ((SELECT d.x FROM Doc d), 2)
+            ORDER BY column1
+        ";
+        let expected = "
+            VALUES
+                ((SELECT _doc['x'] AS x FROM Doc), outer_value),
+                ((SELECT d._doc['x'] AS x FROM Doc d), 2)
+            ORDER BY column1
+        ";
+        test(actual, expected, "order by");
+
+        let actual = "
+            VALUES
+                ((SELECT x FROM Doc), outer_value),
+                ((SELECT d.x FROM Doc d), 2)
+            LIMIT 1
+        ";
+        let expected = "
+            VALUES
+                ((SELECT _doc['x'] AS x FROM Doc), outer_value),
+                ((SELECT d._doc['x'] AS x FROM Doc d), 2)
+            LIMIT 1
+        ";
+        test(actual, expected, "limit");
+
+        let actual = "
+            VALUES
+                ((SELECT x FROM Doc), outer_value),
+                ((SELECT d.x FROM Doc d), 2)
+            OFFSET 1
+        ";
+        let expected = "
+            VALUES
+                ((SELECT _doc['x'] AS x FROM Doc), outer_value),
+                ((SELECT d._doc['x'] AS x FROM Doc d), 2)
+            OFFSET 1
+        ";
+        test(actual, expected, "offset");
+
+        let actual = "
+            VALUES
+                ((SELECT x FROM Doc), outer_value),
+                ((SELECT d.x FROM Doc d), 2)
+            ORDER BY column1
+            LIMIT 1
+            OFFSET 1
+        ";
+        let expected = "
+            VALUES
+                ((SELECT _doc['x'] AS x FROM Doc), outer_value),
+                ((SELECT d._doc['x'] AS x FROM Doc d), 2)
+            ORDER BY column1
+            LIMIT 1
+            OFFSET 1
+        ";
+        test(actual, expected, "order by with limit and offset");
+    }
+
+    #[test]
+    fn series() {
+        let storage = run("CREATE TABLE Doc");
+        let schema = storage.fetch_schema("Doc").unwrap().unwrap();
+        let schema_map = SchemaMap::from([("Doc".to_owned(), schema.into())]);
+        let test = |actual: &str, expected: &str, name: &str| {
+            let mut result = query(actual);
+            transform_query(&schema_map, &mut result);
+            let expected_plan = query(expected);
+
+            assert_eq!(
+                result, expected_plan,
+                "\n[{name}]\nactual: {actual}\nexpected: {expected}"
+            );
+        };
+
+        let actual = "
+            SELECT *
+            FROM SERIES(outer_size + (
+                SELECT d.x FROM Doc d
+            ))
+        ";
+        let expected = "
+            SELECT *
+            FROM SERIES(outer_size + (
+                SELECT d._doc['x'] AS x FROM Doc d
+            ))
+        ";
+        test(actual, expected, "size subquery with outer identifier");
+    }
 }

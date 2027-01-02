@@ -12,7 +12,10 @@ use {
         chrono::Utc,
         data::{CustomFunction as StructCustomFunction, Key, Schema, Value},
         error::{Error, Result},
-        store::{CustomFunction, CustomFunctionMut, Planner, RowIter, Store, StoreMut},
+        store::{
+            CustomFunction, CustomFunctionMut, NativeQuery, Planner, RowIter, ScanColumns, Store,
+            StoreMut,
+        },
     },
     redis::{Commands, Connection},
     std::{collections::BTreeMap, sync::Mutex},
@@ -333,7 +336,7 @@ impl Store for RedisStorage {
         Ok(None)
     }
 
-    fn scan_data<'a>(&'a self, table_name: &str) -> Result<RowIter<'a>> {
+    fn scan_data<'a>(&'a self, table_name: &str, columns: ScanColumns<'_>) -> Result<RowIter<'a>> {
         // First read all keys of the table
         let redis_keys: Vec<String> = {
             let mut conn = self.conn.lock_err()?;
@@ -372,6 +375,20 @@ impl Store for RedisStorage {
                     "[RedisStorage] failed to deserialize value={value} error={e:?}"
                 ))
             })?;
+
+            let row = match columns {
+                ScanColumns::Selected(columns) => {
+                    let mut selected_indexes = columns.iter().map(|(_, index)| *index).peekable();
+
+                    row.into_iter()
+                        .enumerate()
+                        .filter_map(|(index, value)| {
+                            selected_indexes.next_if_eq(&index).map(|_| value)
+                        })
+                        .collect()
+                }
+                ScanColumns::All => row,
+            };
 
             rows.insert(key, row);
         }
@@ -486,3 +503,5 @@ impl StoreMut for RedisStorage {
         Ok(())
     }
 }
+
+impl NativeQuery for RedisStorage {}

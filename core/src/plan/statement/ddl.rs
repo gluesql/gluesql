@@ -71,10 +71,15 @@ impl From<ast::ColumnDef> for ColumnDefPlan {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum TableColumnsPlan {
-    Unplanned,
-    Schemaless,
+pub enum CreateTableColumnsPlan {
+    /// Input definitions awaiting CTAS column planning.
+    Unplanned {
+        columns: Option<Vec<ColumnDefPlan>>,
+    },
     Columns(Vec<ColumnDefPlan>),
+    Schemaless,
+    /// Determine columns from source values during execution.
+    FromQuery,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -118,6 +123,29 @@ impl From<ast::AlterTableOperation> for AlterTableOperationPlan {
             ast::AlterTableOperation::RenameTable { table_name } => {
                 Self::RenameTable { table_name }
             }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct OperateFunctionArgPlan {
+    pub name: String,
+    pub data_type: DataType,
+    pub default: Option<ExprPlan>,
+}
+
+impl From<ast::OperateFunctionArg> for OperateFunctionArgPlan {
+    fn from(arg: ast::OperateFunctionArg) -> Self {
+        let ast::OperateFunctionArg {
+            name,
+            data_type,
+            default,
+        } = arg;
+
+        Self {
+            name,
+            data_type,
+            default: default.map(ExprPlan::from),
         }
     }
 }

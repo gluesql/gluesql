@@ -1,10 +1,9 @@
-use {
-    crate::{
-        ast::{ColumnDef, ColumnUniqueOption},
-        data::Schema,
-        plan::{ExprPlan, FilterInputPlan, SourcePlan, TableAccessPlan, TableAliasPlan},
+use crate::{
+    ast::ColumnUniqueOption,
+    plan::{
+        ColumnDefPlan, ExprPlan, FilterInputPlan, SchemaMap, SourcePlan, TableAccessPlan,
+        TableAliasPlan,
     },
-    std::{collections::HashMap, hash::BuildHasher},
 };
 
 pub(super) struct PrimaryKeyLookupCandidate {
@@ -13,10 +12,7 @@ pub(super) struct PrimaryKeyLookupCandidate {
 }
 
 impl PrimaryKeyLookupCandidate {
-    pub(super) fn new<S: BuildHasher>(
-        schema_map: &HashMap<String, Schema, S>,
-        input: &FilterInputPlan,
-    ) -> Option<Self> {
+    pub(super) fn new(schema_map: &SchemaMap, input: &FilterInputPlan) -> Option<Self> {
         let target = PrimaryKeyLookupTarget::new(schema_map, input.base_source())?;
         let joined_relations = input
             .joined_sources()
@@ -57,20 +53,23 @@ struct PrimaryKeyLookupTarget {
 }
 
 impl PrimaryKeyLookupTarget {
-    fn new<S: BuildHasher>(
-        schema_map: &HashMap<String, Schema, S>,
-        relation: &SourcePlan,
-    ) -> Option<Self> {
+    fn new(schema_map: &SchemaMap, relation: &SourcePlan) -> Option<Self> {
         let SourcePlan::Table(table) = relation else {
             return None;
         };
-        if table.access != TableAccessPlan::FullScan {
+        if !matches!(
+            &table.access,
+            TableAccessPlan::FullScan | TableAccessPlan::ProjectedScan { .. }
+        ) {
             return None;
         }
         let column_defs = schema_map.get(&table.name)?.column_defs.as_ref()?;
-        let primary_key_index = column_defs.iter().position(|ColumnDef { unique, .. }| {
-            unique == &Some(ColumnUniqueOption { is_primary: true })
-        })?;
+        let primary_key_index =
+            column_defs
+                .iter()
+                .position(|ColumnDefPlan { unique, .. }| {
+                    unique == &Some(ColumnUniqueOption { is_primary: true })
+                })?;
         let columns = effective_columns(column_defs, table.alias.as_ref())?;
         let primary_key_column = columns.get(primary_key_index)?;
         if columns
@@ -98,13 +97,20 @@ struct JoinedRelation {
 }
 
 impl JoinedRelation {
-    fn new<S: BuildHasher>(schema_map: &HashMap<String, Schema, S>, relation: &SourcePlan) -> Self {
+    fn new(schema_map: &SchemaMap, relation: &SourcePlan) -> Self {
         let columns = match relation {
             SourcePlan::Table(table) => schema_map
                 .get(&table.name)
                 .and_then(|schema| schema.column_defs.as_deref())
                 .and_then(|column_defs| effective_columns(column_defs, table.alias.as_ref()))
                 .map_or(RelationColumns::Unknown, RelationColumns::Known),
+            SourcePlan::Native(native) => RelationColumns::Known(
+                native
+                    .columns
+                    .iter()
+                    .map(|column| column.name.clone())
+                    .collect(),
+            ),
             SourcePlan::Derived(_) | SourcePlan::Series(_) | SourcePlan::Dictionary(_) => {
                 RelationColumns::Unknown
             }
@@ -134,7 +140,7 @@ enum RelationColumns {
 }
 
 fn effective_columns(
-    column_defs: &[ColumnDef],
+    column_defs: &[ColumnDefPlan],
     alias: Option<&TableAliasPlan>,
 ) -> Option<Vec<String>> {
     let mut columns = column_defs
@@ -161,24 +167,24 @@ mod tests {
     use {
         super::PrimaryKeyLookupCandidate,
         crate::{
-            ast::Literal,
+            ast::{DataType, Literal},
             data::{Schema, Value},
             parse_sql::parse_query,
             plan::{
-                ExprPlan, FilterInputPlan, ProjectInputPlan, QueryPlan, SourcePlan,
-                TableAccessPlan, TableSourcePlan,
+                ExprPlan, FilterInputPlan, InnerJoinInputPlan, InnerJoinPlan, NativeColumnPlan,
+                NativeSourcePlan, NestedLoopJoinInputPlan, NestedLoopJoinPlan, ProjectInputPlan,
+                QueryPlan, SchemaMap, SourcePlan, TableAccessPlan, TableSourcePlan,
             },
             translate::{NO_PARAMS, translate_query},
         },
-        std::collections::HashMap,
     };
 
-    fn schema_map(ddls: &[&str]) -> HashMap<String, Schema> {
+    fn schema_map(ddls: &[&str]) -> SchemaMap {
         ddls.iter()
             .map(|ddl| {
                 let schema = Schema::from_ddl(ddl).unwrap();
 
-                (schema.table_name.clone(), schema)
+                (schema.table_name.clone(), schema.into())
             })
             .collect()
     }
@@ -288,6 +294,45 @@ mod tests {
 
             assert!(!candidate.contains(&identifier("id")), "{sql}");
             assert!(candidate.contains(&qualified("t", "id")), "{sql}");
+        }
+    }
+
+    #[test]
+    fn checks_native_join_outputs_for_primary_key_conflicts() {
+        let schemas = schema_map(&["CREATE TABLE Tasks (id INT PRIMARY KEY)"]);
+        let target = parse_source_input("SELECT * FROM Tasks t")
+            .base_source()
+            .clone();
+
+        // SQL's physical name does not determine the column visible to GlueSQL.
+        for (alias, column, unqualified_matches, qualified_matches) in [
+            ("p", "project_id", true, true),
+            ("p", "id", false, true),
+            ("t", "id", false, false),
+            ("t", "project_id", true, true),
+        ] {
+            let native = SourcePlan::Native(NativeSourcePlan {
+                query: "SELECT id FROM Projects".to_owned(),
+                params: vec![],
+                alias: alias.to_owned(),
+                columns: vec![NativeColumnPlan {
+                    name: column.to_owned(),
+                    data_type: DataType::Int,
+                }],
+            });
+            let from = FilterInputPlan::InnerJoin(Box::new(InnerJoinPlan {
+                input: InnerJoinInputPlan::NestedLoop(NestedLoopJoinPlan {
+                    input: NestedLoopJoinInputPlan::Source(target.clone()),
+                    right: native,
+                }),
+            }));
+            let candidate = PrimaryKeyLookupCandidate::new(&schemas, &from).unwrap();
+            let actual = (
+                candidate.contains(&identifier("id")),
+                candidate.contains(&qualified("t", "id")),
+            );
+            let expected = (unqualified_matches, qualified_matches);
+            assert_eq!(actual, expected, "native output {alias}.{column}");
         }
     }
 

@@ -14,9 +14,11 @@ mod expr_list;
 mod expr_with_alias;
 mod index;
 mod insert;
+mod native_query;
 mod order_by_expr;
 mod order_by_expr_list;
 mod query;
+mod schema;
 mod select;
 mod select_item;
 mod select_item_list;
@@ -26,6 +28,8 @@ mod table_access;
 mod table_name;
 mod transaction;
 mod update;
+mod value;
+mod with_schema;
 
 /// Available expression builder functions
 pub use expr::{
@@ -60,10 +64,12 @@ pub use {
     expr_list::ExprList,
     expr_with_alias::ExprWithAliasNode,
     index::{CreateIndexNode, DropIndexNode},
-    insert::{InsertNode, InsertTableNode},
+    insert::InsertNode,
+    native_query::{NativeQueryColumnsNode, NativeQueryNode, native_query},
     order_by_expr::OrderByExprNode,
     order_by_expr_list::OrderByExprList,
     query::QueryNode,
+    schema::SchemaNode,
     select::{
         DistinctNode, FilterNode, GroupByNode, HavingNode, InnerHashJoinNode,
         InnerJoinConditionNode, InnerNestedLoopJoinNode, LeftOuterHashJoinNode,
@@ -79,7 +85,10 @@ pub use {
         primary_key,
     },
     table_name::table,
+    transaction::TransactionNode,
     update::UpdateNode,
+    value::ValueNode,
+    with_schema::WithSchemaNode,
 };
 
 #[cfg(test)]

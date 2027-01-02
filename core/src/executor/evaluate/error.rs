@@ -1,8 +1,5 @@
 use {
-    crate::{
-        ast::{BinaryOperator, DataType, ToSql},
-        plan::AggregateExprPlan,
-    },
+    crate::ast::{BinaryOperator, DataType, ToSql},
     serde::Serialize,
     std::fmt::Debug,
     thiserror::Error,
@@ -103,11 +100,11 @@ pub enum EvaluateError {
     #[error("row context is required for compound identifier evaluation: {alias}.{ident}")]
     CompoundIdentifierRequiresRowContext { alias: String, ident: String },
 
-    #[error("aggregate slot value missing: {0:?}")]
-    AggregateSlotValueMissing(Box<AggregateExprPlan>),
+    #[error("aggregate slot value missing: {0}")]
+    AggregateSlotValueMissing(usize),
 
-    #[error("aggregate expression requires planner binding: {0:?}")]
-    UnplannedAggregate(Box<AggregateExprPlan>),
+    #[error("aggregate expression requires planner binding: {0}")]
+    UnplannedAggregate(String),
 
     #[error("incompatible bit operation between {0} and {1}")]
     IncompatibleBitOperation(String, String),
@@ -174,6 +171,12 @@ pub enum EvaluateError {
     #[error("unsupported custom function in subqueries")]
     UnsupportedCustomFunction,
 
+    #[error("custom function has not been planned: {0}")]
+    UnplannedCustomFunction(String),
+
+    #[error("malformed plan - custom function index is out of bounds: {0}")]
+    MalformedPlanCustomFunctionIndex(usize),
+
     #[error(r#"The function "{function_name}" requires at least {required_minimum} argument(s), but {found} were provided."#)]
     FunctionRequiresMoreArguments {
         function_name: String,
@@ -190,9 +193,6 @@ pub enum EvaluateError {
         expected_maximum: usize,
         found: usize,
     },
-
-    #[error("unsupported function: {0}")]
-    UnsupportedFunction(String),
 
     #[error("The provided arguments are non-comparable: {0}")]
     NonComparableArgumentError(String),

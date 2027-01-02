@@ -3,7 +3,7 @@ use {
     super::{JoinCandidates, condition, hash, nested_loop},
     crate::{
         data::{Row, Value},
-        executor::context::RowContext,
+        executor::context::{RowContext, StatementContext},
         plan::{LeftOuterJoinInputPlan, LeftOuterJoinPlan},
         result::Result,
         store::GStore,
@@ -13,8 +13,9 @@ use {
 
 pub(crate) fn execute<'a, T: GStore>(
     storage: &'a T,
-    plan: &'a LeftOuterJoinPlan,
+    stmt_context: StatementContext<'a>,
     filter_context: Option<&Rc<RowContext<'a>>>,
+    plan: &'a LeftOuterJoinPlan,
 ) -> Result<SelectedRows<'a>> {
     let JoinCandidates {
         sources,
@@ -22,11 +23,13 @@ pub(crate) fn execute<'a, T: GStore>(
         groups,
     } = match &plan.input {
         LeftOuterJoinInputPlan::NestedLoop(join) => {
-            nested_loop::execute(storage, join, filter_context)?
+            nested_loop::execute(storage, stmt_context, filter_context, join)?
         }
-        LeftOuterJoinInputPlan::Hash(join) => hash::execute(storage, join, filter_context)?,
+        LeftOuterJoinInputPlan::Hash(join) => {
+            hash::execute(storage, stmt_context, filter_context, join)?
+        }
         LeftOuterJoinInputPlan::Condition(condition) => {
-            condition::execute(storage, condition, filter_context)?
+            condition::execute(storage, stmt_context, filter_context, condition)?
         }
     };
     let rows = groups.flat_map(move |group| {

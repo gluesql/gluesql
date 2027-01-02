@@ -2,11 +2,12 @@ mod alter_table;
 mod function;
 mod index;
 mod metadata;
+mod native_query;
 mod planner;
 mod transaction;
 
-pub trait GStore: Store + Index + Metadata + CustomFunction {}
-impl<S: Store + Index + Metadata + CustomFunction> GStore for S {}
+pub trait GStore: Store + Index + Metadata + CustomFunction + NativeQuery {}
+impl<S: Store + Index + Metadata + CustomFunction + NativeQuery> GStore for S {}
 
 pub trait GStoreMut:
     StoreMut + IndexMut + AlterTable + Transaction + CustomFunction + CustomFunctionMut
@@ -22,17 +23,26 @@ pub use {
     function::{CustomFunction, CustomFunctionMut},
     index::{Index, IndexError, IndexMut},
     metadata::{MetaIter, Metadata},
+    native_query::{NativeQuery, NativeRowIter},
     planner::Planner,
     transaction::Transaction,
 };
 
 use crate::{
     data::{Key, Schema, Value},
-    executor::Referencing,
     result::{Error, Result},
 };
 
 pub type RowIter<'a> = Box<dyn Iterator<Item = Result<(Key, Vec<Value>)>> + 'a>;
+
+/// Original column name and zero-based position in the full row.
+pub type ScanColumn = (String, usize);
+
+#[derive(Debug, Clone, Copy)]
+pub enum ScanColumns<'a> {
+    All,
+    Selected(&'a [ScanColumn]),
+}
 
 /// By implementing `Store` trait, you can run `SELECT` query.
 pub trait Store {
@@ -42,31 +52,17 @@ pub trait Store {
 
     fn fetch_data(&self, table_name: &str, key: &Key) -> Result<Option<Vec<Value>>>;
 
-    fn scan_data<'a>(&'a self, table_name: &str) -> Result<RowIter<'a>>;
-
-    fn fetch_referencings(&self, table_name: &str) -> Result<Vec<Referencing>> {
-        let schemas = self.fetch_all_schemas()?;
-
-        Ok(schemas
-            .into_iter()
-            .flat_map(|schema| {
-                let Schema {
-                    table_name: referencing_table_name,
-                    foreign_keys,
-                    ..
-                } = schema;
-
-                foreign_keys.into_iter().filter_map(move |foreign_key| {
-                    (foreign_key.referenced_table_name == table_name
-                        && referencing_table_name != table_name)
-                        .then_some(Referencing {
-                            table_name: referencing_table_name.clone(),
-                            foreign_key,
-                        })
-                })
-            })
-            .collect())
-    }
+    /// Scans rows, returning the selected columns in full schema order.
+    ///
+    /// `All` returns all columns. `Selected(&[])` returns empty values for each row.
+    /// Column selection preserves the rows and their keys. Each requested name
+    /// and position must identify the same column in the full table schema.
+    /// Selected positions must be strictly increasing, without duplicates.
+    /// Schemaless tables use `All` and return complete documents.
+    ///
+    /// The request is not borrowed by the returned iterator. Implementations
+    /// retain any positions or reader projection needed during iteration.
+    fn scan_data<'a>(&'a self, table_name: &str, columns: ScanColumns<'_>) -> Result<RowIter<'a>>;
 }
 
 /// By implementing `StoreMut` trait,

@@ -1,6 +1,6 @@
 use {
     super::{
-        context::{AggregateValues, RowContext},
+        context::{AggregateValues, RowContext, StatementContext},
         evaluate::evaluate,
     },
     crate::{plan::ExprPlan, result::Result, store::GStore},
@@ -9,11 +9,12 @@ use {
 
 pub fn check_expr<'a, T: GStore>(
     storage: &'a T,
+    stmt_context: StatementContext<'a>,
     context: Option<&Rc<RowContext<'a>>>,
     aggregated: Option<&Rc<AggregateValues>>,
     expr: &'a ExprPlan,
 ) -> Result<bool> {
-    evaluate(storage, context, aggregated, expr).map(|evaluated| {
+    evaluate(storage, stmt_context, context, aggregated, expr).map(|evaluated| {
         if evaluated.is_null() {
             Ok(false)
         } else {

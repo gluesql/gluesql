@@ -241,6 +241,7 @@ fn check_source(context: Option<&Rc<Context<'_>>>, source: &SourcePlan) -> bool 
             contains_alias(&series.alias.name) && check_expr(context.map(Rc::clone), &series.size)
         }
         SourcePlan::Dictionary(dictionary) => contains_alias(&dictionary.alias.name),
+        SourcePlan::Native(native) => contains_alias(&native.alias),
     }
 }
 
@@ -251,9 +252,9 @@ mod tests {
         crate::{
             mock::run,
             parse_sql::{parse_expr, parse_query},
-            plan::{ExprPlan, QueryPlan, StatementPlan},
-            planner::{context::Context, fetch_schema_map, plan_schemaless},
-            query_builder::{Build, table},
+            plan::{ExprPlan, QueryPlan, StatementPlan, StatementPlanKind},
+            planner::{context::Context, plan_schema_map, plan_schemaless},
+            query_builder::{Build, native_query, table},
             translate::{NO_PARAMS, translate_expr, translate_query},
         },
         std::rc::Rc,
@@ -263,13 +264,13 @@ mod tests {
         let left_child = Context::new("Empty".to_owned(), Vec::new(), None);
         let left = Context::new(
             "Foo".to_owned(),
-            vec!["id", "name"],
+            vec!["id".into(), "name".into()],
             Some(Rc::new(left_child)),
         );
         let right_child = Context::new("Src".to_owned(), Vec::new(), None);
         let right = Context::new(
             "Bar".to_owned(),
-            vec!["id", "rate"],
+            vec!["id".into(), "rate".into()],
             Some(Rc::new(right_child)),
         );
 
@@ -288,8 +289,8 @@ mod tests {
     }
 
     fn check_query_statement(context: Option<&Rc<Context<'_>>>, statement: StatementPlan) -> bool {
-        match statement {
-            StatementPlan::Query(query) => check_query(context, &query),
+        match statement.kind {
+            StatementPlanKind::Query(query) => check_query(context, &query),
             _ => false,
         }
     }
@@ -469,6 +470,20 @@ mod tests {
         test_query!("SELECT id FROM Foo WHERE id = 1 GROUP BY id", true);
         test_query!("SELECT id FROM Foo WHERE unknown = 1 GROUP BY id", false);
 
+        let actual = native_query("SELECT 1 AS id")
+            .columns([("id", "INT")])
+            .alias_as("Foo")
+            .select();
+        let expected = true;
+        test_query_builder(context.as_ref(), actual, expected);
+
+        let actual = native_query("SELECT 1 AS id")
+            .columns([("id", "INT")])
+            .alias_as("Unknown")
+            .select();
+        let expected = false;
+        test_query_builder(context.as_ref(), actual, expected);
+
         let actual = table("Foo").create_table();
         let expected = false;
         test_query_builder(context.as_ref(), actual, expected);
@@ -479,8 +494,8 @@ mod tests {
         let context = context();
         let storage = run("CREATE TABLE Foo;");
         let statement = table("Foo").select().build().unwrap();
-        let schema_map = fetch_schema_map(&storage, &statement).unwrap();
-        let planned = plan_schemaless(&schema_map, statement).unwrap();
+        let statement = plan_schema_map(&storage, statement).unwrap();
+        let planned = plan_schemaless(statement).unwrap();
         let actual = check_query_statement(context.as_ref(), planned);
         let expected = true;
         assert_eq!(actual, expected);

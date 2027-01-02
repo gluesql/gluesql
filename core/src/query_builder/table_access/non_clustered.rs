@@ -1,5 +1,5 @@
 use {
-    super::IndexPredicateNode,
+    super::{IndexPredicateNode, TableAccessNode},
     crate::{ast::IndexOperator, query_builder::ExprNode},
 };
 
@@ -27,6 +27,22 @@ impl<'a> NonClusteredNode {
 
     pub fn eq<T: Into<ExprNode<'a>>>(self, expr: T) -> IndexPredicateNode<'a> {
         IndexPredicateNode::new(self.index_name, IndexOperator::Eq, expr.into())
+    }
+
+    pub fn asc(self) -> TableAccessNode<'a> {
+        TableAccessNode::Index {
+            name: self.index_name,
+            asc: Some(true),
+            predicate: None,
+        }
+    }
+
+    pub fn desc(self) -> TableAccessNode<'a> {
+        TableAccessNode::Index {
+            name: self.index_name,
+            asc: Some(false),
+            predicate: None,
+        }
     }
 }
 
@@ -110,6 +126,28 @@ mod tests {
         let expected = TableAccessPlan::Index {
             name: "idx".to_owned(),
             asc: None,
+            predicate: None,
+        };
+        assert_eq!(actual, expected);
+
+        let actual = non_clustered("idx".to_owned())
+            .asc()
+            .build_table_access_plan()
+            .unwrap();
+        let expected = TableAccessPlan::Index {
+            name: "idx".to_owned(),
+            asc: Some(true),
+            predicate: None,
+        };
+        assert_eq!(actual, expected);
+
+        let actual = non_clustered("idx".to_owned())
+            .desc()
+            .build_table_access_plan()
+            .unwrap();
+        let expected = TableAccessPlan::Index {
+            name: "idx".to_owned(),
+            asc: Some(false),
             predicate: None,
         };
         assert_eq!(actual, expected);

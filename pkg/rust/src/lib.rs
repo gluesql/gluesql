@@ -20,11 +20,14 @@ pub use gluesql_memory_storage;
 #[cfg(feature = "gluesql-shared-memory-storage")]
 pub use gluesql_shared_memory_storage;
 
-#[cfg(feature = "gluesql_sled_storage")]
-pub use gluesql_sled_storage;
-
 #[cfg(feature = "gluesql-redb-storage")]
 pub use gluesql_redb_storage;
+
+#[cfg(feature = "gluesql-sqlite-storage")]
+pub use gluesql_sqlite_storage;
+
+#[cfg(feature = "gluesql-slatedb-storage")]
+pub use gluesql_slatedb_storage;
 
 #[cfg(feature = "gluesql-json-storage")]
 pub use gluesql_json_storage;
@@ -59,12 +62,14 @@ pub mod prelude {
     #[cfg(feature = "gluesql-shared-memory-storage")]
     pub use gluesql_shared_memory_storage::SharedMemoryStorage;
 
-    #[cfg(feature = "gluesql_sled_storage")]
-    #[allow(deprecated)]
-    pub use gluesql_sled_storage::SledStorage;
-
     #[cfg(feature = "gluesql-redb-storage")]
     pub use gluesql_redb_storage::RedbStorage;
+
+    #[cfg(feature = "gluesql-sqlite-storage")]
+    pub use gluesql_sqlite_storage::SqliteStorage;
+
+    #[cfg(feature = "gluesql-slatedb-storage")]
+    pub use gluesql_slatedb_storage::SlatedbStorage;
 
     #[cfg(feature = "gluesql-json-storage")]
     pub use gluesql_json_storage::JsonStorage;
