@@ -33,6 +33,16 @@ SELECT REPEAT(1, 1) AS test FROM Item
 -- @expect: error Evaluate.FunctionRequiresStringValue
 -- @json: "REPEAT"
 
+SELECT REPEAT(name, 0) AS test FROM Item
+-- @expect:
+-- | test: Str |
+-- | --------- |
+-- | ""        |
+
+SELECT REPEAT(name, -1) AS test FROM Item
+-- @expect: error Evaluate.RepeatCountOutOfRange
+-- @json: -1
+
 SELECT REPEAT(name, null) AS test FROM Item
 -- @expect:
 -- | test |
