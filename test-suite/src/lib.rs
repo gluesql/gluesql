@@ -381,6 +381,22 @@ macro_rules! generate_alter_table_tests {
 }
 
 #[macro_export]
+macro_rules! generate_drop_primary_key_tests {
+    ($test: meta, $storage: ident) => {
+        $crate::generate_drop_primary_key_tests!(@sql_case $test, $storage, $);
+    };
+    (@sql_case $test: meta, $storage: ident, $d: tt) => {
+        macro_rules! sql_case {
+            ($d($d module:ident)::+) => {
+                $crate::declare_sql_case!($test, $storage, $d($d module)::+);
+            };
+        }
+
+        sql_case!(alter::alter_table::drop_primary_key);
+    };
+}
+
+#[macro_export]
 macro_rules! generate_custom_function_tests {
     ($test: meta, $storage: ident) => {
         $crate::generate_custom_function_tests!(@sql_case $test, $storage, $);

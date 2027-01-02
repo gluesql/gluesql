@@ -1,12 +1,13 @@
 use {
-    super::{RedisStorage, mutex::MutexExt},
+    super::{ROW_ID_KEY, RedisStorage, mutex::MutexExt},
     gluesql_core::{
         ast::ColumnDef,
-        data::Value,
+        data::{Key, Schema, Value},
         error::{AlterTableError, Error, Result},
         store::{AlterTable, Store},
     },
     redis::Commands,
+    std::collections::BTreeMap,
 };
 
 impl AlterTable for RedisStorage {
@@ -175,10 +176,21 @@ impl AlterTable for RedisStorage {
 
             match column_index {
                 Some(column_index) => {
-                    column_defs.remove(column_index);
+                    let removed = column_defs.remove(column_index);
+                    let rekey = removed.unique.is_some_and(|unique| unique.is_primary)
+                        && !column_defs.iter().any(|column| {
+                            column
+                                .unique
+                                .as_ref()
+                                .is_some_and(|unique| unique.is_primary)
+                        });
 
-                    let key_iter = self.redis_execute_scan(table_name)?;
-                    for key in key_iter {
+                    let keys = self.redis_execute_scan(table_name)?;
+                    // Keyed by the parsed primary key, so rows keep the order scan_data
+                    // returns them in and duplicate scan results collapse.
+                    let mut rows = BTreeMap::new();
+
+                    for key in keys {
                         if let Some(value) = self.redis_execute_get(&key)? {
                             let mut row: Vec<Value> = serde_json::from_str(&value).map_err(|e| {
                                 Error::StorageMsg(format!(
@@ -198,11 +210,21 @@ impl AlterTable for RedisStorage {
                                     "[RedisStorage] failed to serialize row={row:?} error={e}"
                                 ))
                             })?;
-                            self.redis_execute_set(&key, &new_value)?;
+                            if rekey {
+                                rows.insert(Self::redis_parse_key(&key)?, (key, new_value));
+                            } else {
+                                self.redis_execute_set(&key, &new_value)?;
+                            }
                         }
                     }
+
+                    if rekey {
+                        let rows = rows.into_values().collect();
+
+                        return self.replace_rows_with_generated_ids(&schema, rows);
+                    }
                 }
-                None if if_exists => {}
+                None if if_exists => return Ok(()),
                 None => {
                     return Err(
                         AlterTableError::DroppingColumnNotFound(column_name.to_owned()).into(),
@@ -217,5 +239,53 @@ impl AlterTable for RedisStorage {
         }
 
         Ok(())
+    }
+}
+
+impl RedisStorage {
+    // NOTE: Only the final delete and rewrite is atomic. Like the other ALTER TABLE
+    // operations here, the drop is not coordinated with concurrent writers of the table.
+    fn replace_rows_with_generated_ids(
+        &self,
+        schema: &Schema,
+        rows: Vec<(String, String)>,
+    ) -> Result<()> {
+        let table_name = &schema.table_name;
+        let schema_key = Self::redis_generate_schema_key(&self.namespace, table_name);
+        let schema_value = serde_json::to_string(schema).map_err(|e| {
+            Error::StorageMsg(format!(
+                "[RedisStorage] failed to serialize schema={schema:?} error={e}"
+            ))
+        })?;
+        let mut conn = self.conn.lock_err()?;
+        let mut pipeline = redis::pipe();
+        pipeline.atomic();
+
+        if !rows.is_empty() {
+            let count = rows.len() as i64;
+            let last_id: i64 = redis::cmd("INCRBY")
+                .arg(ROW_ID_KEY)
+                .arg(count)
+                .query(&mut *conn)
+                .map_err(|_| {
+                    Error::StorageMsg("[RedisStorage] failed to execute INCRBY".to_owned())
+                })?;
+
+            for (key, _) in &rows {
+                pipeline.del(key).ignore();
+            }
+
+            for (id, (_, value)) in ((last_id - count + 1)..=last_id).zip(rows) {
+                let key = Self::redis_generate_key(&self.namespace, table_name, &Key::I64(id))?;
+                pipeline.set(key, value).ignore();
+            }
+        }
+
+        pipeline.set(schema_key, schema_value).ignore();
+        pipeline.query(&mut *conn).map_err(|e| {
+            Error::StorageMsg(format!(
+                "[RedisStorage] failed to replace rows when dropping primary key from {table_name}: {e}"
+            ))
+        })
     }
 }

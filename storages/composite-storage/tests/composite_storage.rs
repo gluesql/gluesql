@@ -25,3 +25,4 @@ impl Tester<CompositeStorage> for CompositeTester {
 
 generate_store_tests!(test, CompositeTester);
 generate_alter_table_tests!(test, CompositeTester);
+generate_drop_primary_key_tests!(test, CompositeTester);

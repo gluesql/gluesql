@@ -20,6 +20,7 @@ impl Tester<MemoryStorage> for MemoryTester {
 generate_store_tests!(test, MemoryTester);
 
 generate_alter_table_tests!(test, MemoryTester);
+generate_drop_primary_key_tests!(test, MemoryTester);
 
 generate_metadata_table_tests!(test, MemoryTester);
 
